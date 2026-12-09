@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <script>
+        (function () {
+            if (window.location.search.includes('workspace=')) {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('workspace');
+                url.searchParams.delete('guard');
+                window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            }
+            if (localStorage.getItem('ys_workspace')) {
+                sessionStorage.setItem('emit-skip-room-auto-join-once', 'true');
+            }
+        })();
+    </script>
+    <meta charset="UTF-8">
+    <base href="/">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EmitHub - Secure Peer-to-Peer File Sharing</title>
+    <meta name="description"
+        content="Securely download large files shared via EmitHub, a peer-to-peer file sharing tool.">
+
+    <script>
+        (function () {
+            const storedTheme = localStorage.getItem('emit-theme') || 'dark';
+            const removedThemes = ['rgb-spectrum', 'graphite', 'solstice', 'forest-green', 'lime'];
+            const migratedTheme = removedThemes.includes(storedTheme) ? 'light' : storedTheme === 'custom' ? 'dark' : storedTheme;
+            const availableThemes = ['dark', 'light', 'midnight-blue', 'deep-red', 'purple-haze', 'lofi-night'];
+            const theme = availableThemes.includes(migratedTheme) ? migratedTheme : 'dark';
+            if (theme !== storedTheme) localStorage.setItem('emit-theme', theme);
+            document.documentElement.setAttribute('data-theme', theme);
+        })();
+    </script>
+
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="styles.css?v=21">
+    <script src="vendor/socket.io.min.js"></script>
+    <style>
+        *,
+        *::before,
+        *::after {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+            background: var(--bg-base);
+            background-image: none;
+            color: var(--text-primary);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            overflow-x: hidden;
+            padding: 0;
+        }
+
+        body.hosted-download-page {
+            background-color: var(--bg-base);
+            background-image: none !important;
+        }
+
+        .drop-main {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            padding: 2rem clamp(1rem, 4vw, 3rem);
+        }
+
+        #drop-card.sleek-card {
+            background: var(--card-surface);
+            border: 1px solid color-mix(in srgb, var(--accent-emerald) 18%, var(--card-border));
+            border-radius: 20px;
+            width: min(720px, 100%);
+            max-width: 720px;
+            min-height: 0;
+            height: auto;
+            margin: auto;
+            overflow: hidden;
+            text-align: left;
+        }
+
+        #drop-card .card-header {
+            padding: 1rem clamp(1rem, 3vw, 1.5rem);
+        }
+
+        #drop-card .card-body {
+            min-height: 0;
+            padding: clamp(1.15rem, 3vw, 1.75rem);
+        }
+
+        #drop-filename {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .drop-details {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.65rem;
+            margin: 1rem 0 0;
+            padding: 0;
+        }
+
+        .drop-details > div {
+            min-width: 0;
+            padding: 0.75rem 0.85rem;
+            border: 1px solid var(--card-border);
+            border-radius: 12px;
+            background: var(--card-bg);
+        }
+
+        .drop-detail-label {
+            display: block;
+            margin-bottom: 0.35rem;
+            color: var(--text-muted);
+            font-size: 0.66rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+        }
+
+        .drop-details strong {
+            display: block;
+            color: var(--text-primary);
+            font-size: 0.82rem;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+        }
+
+        .drop-details small {
+            display: block;
+            margin-top: 0.2rem;
+            color: var(--text-muted);
+            font-size: 0.74rem;
+            line-height: 1.45;
+        }
+
+        .drop-ready-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.65rem;
+            flex-wrap: wrap;
+        }
+
+        .status {
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            display: inline-flex;
+            align-items: center;
+            max-width: 100%;
+            min-height: 36px;
+            margin: 0;
+            padding: 0.45rem 0.7rem;
+            border: 1px solid var(--card-border);
+            border-left: 3px solid var(--accent-emerald);
+            border-radius: 999px;
+            background: var(--card-bg);
+            line-height: 1.4;
+        }
+
+        #drop-download-btn {
+            width: 100%;
+            min-height: 48px;
+            padding: 0.8rem 1.25rem;
+            font-size: 0.9rem;
+            margin-top: 1rem;
+        }
+
+        .drop-security-note {
+            display: flex;
+            align-items: flex-start;
+            gap: 0.5rem;
+            margin: 0.8rem 0 0;
+            padding-top: 0.75rem;
+            border-top: 1px solid var(--card-border);
+            color: var(--text-muted);
+            font-size: 0.72rem;
+            line-height: 1.5;
+        }
+
+        .drop-security-note i {
+            flex: 0 0 auto;
+            margin-top: 0.15rem;
+            color: var(--accent-emerald);
+        }
+
+        #drop-card .timer-badge {
+            align-items: center;
+            gap: 0.4rem;
+            min-height: 36px;
+            margin: 0;
+            padding: 0.4rem 0.7rem;
+            border: 1px solid rgba(251, 191, 36, 0.2);
+            border-radius: 999px;
+            background: rgba(251, 191, 36, 0.08);
+            font-size: 0.72rem;
+            font-weight: 600;
+        }
+
+        @media (max-width: 560px) {
+            .drop-details {
+                grid-template-columns: minmax(0, 1fr);
+                gap: 0.55rem;
+            }
+
+            .drop-ready-row {
+                justify-content: flex-start;
+            }
+        }
+
+        .timer-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--accent-warning);
+            background: rgba(251, 191, 36, 0.1);
+            border: 1px solid rgba(251, 191, 36, 0.2);
+            padding: 0.4rem 1rem;
+            border-radius: 999px;
+            margin-top: 1.5rem;
+            transition: all 0.5s ease;
+        }
+
+        .dust-fade {
+            opacity: 0;
+            transform: scale(0.95) translateY(-10px);
+            filter: blur(10px);
+            pointer-events: none;
+        }
+
+        @keyframes sandVanish {
+            0% {
+                opacity: 1;
+                transform: scale(1) translateY(0);
+                filter: blur(0px);
+            }
+
+            100% {
+                opacity: 0;
+                transform: scale(0.8) translateY(20px);
+                filter: blur(8px) sepia(60%) contrast(150%);
+            }
+        }
+
+        .vanish-sand {
+            animation: sandVanish 1.2s cubic-bezier(0.25, 1, 0.5, 1) forwards;
+            pointer-events: none !important;
+        }
+
+        .sand-particle {
+            position: fixed;
+            width: 4px;
+            height: 4px;
+            background: #a6a6a6;
+            pointer-events: none;
+            z-index: 9999;
+            animation: sandFall 1.2s ease-in forwards;
+            box-shadow: none;
+            border-radius: 50%;
+        }
+
+        @keyframes sandFall {
+            0% {
+                transform: translate(0, 0) rotate(0deg) scale(1);
+                opacity: 1;
+            }
+
+            100% {
+                transform: translate(var(--tx), var(--ty)) rotate(var(--rot)) scale(0);
+                opacity: 0;
+            }
+        }
+
+        .btn-download {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.6rem;
+            background: var(--accent-emerald);
+            color: var(--btn-white-text);
+            border: 1px solid var(--accent-emerald);
+            border-radius: 10px;
+            padding: 0.85rem 1rem;
+            font-family: inherit;
+            font-size: 0.9rem;
+            font-weight: 650;
+            cursor: pointer;
+            transition: filter 0.16s ease, background-color 0.16s ease;
+            width: 100%;
+            justify-content: center;
+            margin-top: 0.5rem;
+            box-shadow: none;
+        }
+
+        .btn-download:hover {
+            filter: brightness(1.04);
+        }
+
+        .btn-download:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        @media (max-width: 480px) {
+            .site-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                flex-wrap: wrap;
+                gap: 0.35rem;
+                padding: 0.45rem 0.75rem;
+            }
+
+            .logo {
+                margin: 0;
+                text-align: left;
+            }
+
+            .site-header .nav-links {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                flex-wrap: nowrap;
+                gap: 0.25rem;
+                width: auto;
+                margin-left: auto;
+            }
+
+            .site-header .nav-links > div:first-child {
+                margin-right: 0 !important;
+            }
+
+            .site-header #settings-theme-select {
+                width: 98px;
+                padding-left: 0.65rem !important;
+                padding-right: 1.5rem !important;
+            }
+
+            .site-header .btn-audit-toggle {
+                min-width: 34px;
+                justify-content: center;
+                padding: 0.45rem;
+            }
+
+            .site-header .btn-audit-toggle span {
+                display: none;
+            }
+
+            .site-header .nav-links > .btn-pill {
+                min-height: 34px;
+                padding: 0.4rem 0.55rem !important;
+                font-size: 0 !important;
+            }
+
+            .site-header .nav-links > .btn-pill::before {
+                content: "Home";
+                font-size: 0.75rem;
+            }
+
+            .card {
+                padding: 1.1rem;
+                width: calc(100% - 1.25rem);
+                margin-top: 0.75rem;
+            }
+
+            .drop-details {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+
+        .collection-list {
+            width: 100%;
+            margin-top: 1.5rem;
+            padding-top: 1.25rem;
+            border-top: 1px solid var(--card-border);
+            text-align: left;
+        }
+
+        .collection-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 0.8rem;
+        }
+
+        .collection-title {
+            font-size: 0.85rem;
+            font-weight: 650;
+            color: var(--text-secondary);
+            letter-spacing: 0.01em;
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+        }
+
+        .collection-count {
+            background: var(--btn-primary-bg, var(--accent-emerald));
+            color: var(--btn-primary-text, #fff);
+            font-size: 0.7rem;
+            font-weight: 900;
+            padding: 0.2rem 0.55rem;
+            border-radius: 7px;
+            letter-spacing: 0;
+        }
+
+        .collection-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0.85rem;
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 12px;
+            margin-bottom: 0.55rem;
+            transition: background-color 0.16s ease, border-color 0.16s ease;
+        }
+
+        .collection-item:hover {
+            background: var(--card-elevated);
+            border-color: var(--accent-emerald);
+            transform: none;
+            box-shadow: none;
+        }
+
+        .file-info {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .file-icon {
+            width: 44px;
+            height: 44px;
+            background: rgba(var(--accent-emerald-rgb), 0.1);
+            color: var(--accent-emerald);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 12px;
+            font-size: 1.2rem;
+            flex-shrink: 0;
+        }
+
+        .file-details {
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .collection-name {
+            font-size: 1rem;
+            font-weight: 700;
+            color: var(--text-pure);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .file-meta {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            margin-top: 0.2rem;
+        }
+    </style>
+</head>
+
+<body class="hosted-download-page">
+    <header class="site-header">
+        <div class="logo" onclick="window.location.href='/'">emit</div>
+        <nav class="nav-links">
+            <div style="position: relative; margin-right: 0.5rem; display: flex; align-items: center;">
+                <select id="settings-theme-select" class="form-input"
+                    style="appearance: none; -webkit-appearance: none; background-color: var(--btn-ghost-bg); background-image: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888888' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E&quot;); background-repeat: no-repeat; background-position: right 0.75rem center; height: 36px; padding: 0 2rem 0 1rem; color: var(--text-primary); border: 1px solid var(--btn-ghost-border); cursor: pointer; border-radius: 999px; font-weight: 600;">
+                    <option value="dark" style="background: #030305; color: #ffffff;">Dark</option>
+                    <option value="light" style="background: #f8fafc; color: #0f172a;">Light</option>
+                    <option value="midnight-blue" style="background: #0a1628; color: #ffffff;">Midnight</option>
+                    <option value="deep-red" style="background: #2a0808; color: #ffffff;">Deep Red</option>
+                    <option value="purple-haze" style="background: #1a0b2e; color: #ffffff;">Purple</option>
+                    <option value="lofi-night" style="background: #0b0c16; color: #818cf8;">Lo-Fi Night</option>
+                </select>
+            </div>
+            <button id="settings-toggle-btn" class="btn-audit-toggle" title="Settings">
+                <i class="fa-solid fa-gear"></i>
+                <span>Settings</span>
+            </button>
+            <button id="audit-toggle-btn" class="btn-audit-toggle" title="Privacy Audit Console">
+                <i class="fa-solid fa-terminal"></i>
+                <span>Audit</span>
+            </button>
+            <button onclick="window.location.href='/'" class="btn-pill btn-ghost btn-sm"
+                style="padding: 0.5rem 1.25rem; font-size: 0.8rem; font-weight: 700; text-transform: none; letter-spacing: normal;">
+                Go back to emit
+            </button>
+        </nav>
+    </header>
+
+    <div id="audit-console" class="audit-console">
+        <div class="audit-header">
+            <div class="audit-title">
+                <i class="fa-solid fa-terminal"></i>
+                <span>Privacy Audit Console</span>
+            </div>
+            <button id="audit-close-btn" class="btn-icon" aria-label="Close audit log"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="audit-subtitle">Real-time log of security steps. Encryption runs in your browser.</div>
+        <div id="audit-log-body" class="audit-log-body">
+            <div class="audit-line">&gt; Initializing download session...</div>
+        </div>
+    </div>
+
+    <main class="drop-main">
+        <section class="sleek-card full-width" id="drop-card" aria-labelledby="drop-filename">
+            <div class="card-header">
+                <div class="card-header-left">
+                    <div class="avatar-ring is-active" aria-hidden="true"><i class="fa-solid fa-link"></i></div>
+                    <div class="card-title-group">
+                        <span class="card-user" id="drop-filename">Loading...</span>
+                        <span class="card-status" id="drop-size"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="drop-ready-row">
+                    <div id="drop-status" class="status">Ready to download.</div>
+                    <div id="expiry-timer" class="timer-badge" style="display: none;">
+                        <i class="fa-regular fa-clock" aria-hidden="true"></i>
+                        <span id="expiry-text">Expires in ...</span>
+                    </div>
+                </div>
+                <button id="drop-download-btn" class="btn-pill btn-white btn-sm">
+                    <i class="fa-solid fa-download" aria-hidden="true"></i>
+                    Download file
+                </button>
+                <div class="drop-details">
+                    <div>
+                        <span class="drop-detail-label">Encryption</span>
+                        <strong>Encrypted before upload</strong>
+                        <small>The decryption key is included in this link.</small>
+                    </div>
+                    <div>
+                        <span class="drop-detail-label">Link access</span>
+                        <strong id="drop-access-policy">Available until expiry</strong>
+                        <small id="drop-access-detail">The owner can also remove this link early.</small>
+                    </div>
+                </div>
+
+                <div id="collection-list" class="collection-list" style="display:none;">
+                    <div class="collection-header">
+                        <div class="collection-title">
+                            <i class="fa-solid fa-layer-group"></i>
+                            Workspace Files
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 0.6rem;">
+                            <div id="collection-count-badge" class="collection-count">0</div>
+                            <button id="collection-download-all-btn" class="btn-pill btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.35rem 0.85rem; font-size: 0.75rem; font-weight: 700; cursor: pointer;">
+                                <i class="fa-solid fa-download"></i> Download All
+                            </button>
+                        </div>
+                    </div>
+                    <div id="collection-items"></div>
+                </div>
+                <p class="drop-security-note">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                    <span>Anyone with the full link can open and decrypt this file.</span>
+                </p>
+            </div>
+        </section>
+    </main>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <div id="settings-modal" class="drop-modal-overlay" style="display: none;">
+        <div class="drop-modal" style="max-width: 480px;">
+            <div class="drop-modal-header"
+                style="flex-direction: column; align-items: flex-start; gap: 0.5rem; position: relative;">
+                <h2 class="drop-modal-title" style="font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em;">
+                    Settings</h2>
+                <div style="font-size: 0.85rem; color: var(--text-secondary);">Changes apply in this browser.</div>
+                <button id="settings-close" class="btn-icon" style="position: absolute; top: 0; right: 0;"><i
+                        class="fa-solid fa-xmark"></i></button>
+            </div>
+
+            <div class="settings-list" style="margin-top: 1rem; display: flex; flex-direction: column; gap: 0.65rem;">
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Procedural Audio</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">Play a short sound when a peer joins or a transfer finishes.</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-audio" checked>
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Detailed Timer</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">ON shows total
+                            rolling minutes (e.g. "90 min"). OFF shows largest unit only (e.g. "1 hr").</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-detailed-timer">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Direct-to-Disk Saving</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">Stream to a chosen location when supported; otherwise stage in browser storage before download.</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-direct-disk">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="drop-modal-btns" style="margin-top: 1rem;">
+                <button id="settings-save" class="btn-pill btn-primary w-full">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-row">
+                <div class="footer-brand">YOYON</div>
+                <div class="footer-socials">
+                    <a href="https://paypal.me/FlyingKeyboard" class="btn-donate" title="Support on PayPal"
+                        target="_blank" rel="noopener">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.076 21.337H2.47a.641.641 0 0 1-.633-.74L4.944.901C5.026.382 5.474 0 5.998 0h7.46c2.57 0 4.578.543 5.69 1.81 1.01 1.15 1.304 2.42 1.012 4.287-.023.143-.047.288-.077.437-.983 5.05-4.349 6.797-8.647 6.797h-2.19c-.524 0-.968.382-1.05.9l-1.12 7.106zm14.146-14.42a3.35 3.35 0 0 0-.607-.541c-.013.076-.026.175-.041.254-.93 4.778-4.005 7.201-9.138 7.201h-2.19a.563.563 0 0 0-.556.479l-1.187 7.527h-.506l-.24 1.516a.56.56 0 0 0 .554.647h3.882c.46 0 .85-.334.922-.788.06-.26.76-4.852.816-5.09a.932.932 0 0 1 .923-.788h.58c3.76 0 6.705-1.528 7.565-5.946.36-1.847.174-3.388-.777-4.471z"/></svg>
+                        Donate
+                    </a>
+                    <a href="https://github.com/yoyonbusiness-cloud/emithub.git" target="_blank" rel="noopener"
+                        title="GitHub" class="social-icon">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+                    </a>
+                </div>
+            </div>
+            <div class="footer-divider"></div>
+            <div class="footer-bottom">
+                <p style="color: var(--text-muted); font-size: 0.9rem;">&copy; 2026 Yoyon. All rights reserved.</p>
+                <a href="mailto:yoyonbusiness@gmail.com" style="color: var(--text-muted); font-size: 0.9rem; text-decoration: none; transition: color 0.2s;" onmouseover="this.style.color='var(--text-pure)'" onmouseout="this.style.color='var(--text-muted)'">yoyonbusiness@gmail.com</a>
+            </div>
+        </div>
+    </footer>
+
+    <script src="shared.js"></script>
+    <script src="hosted-drop.js"></script>
+    <script>
+        const socket = io(window.emitServerUrl('/'));
+        const params = new URLSearchParams(window.location.search);
+        const dropToken = params.get('t') || (window.location.pathname.startsWith('/h/') ? window.location.pathname.split('/')[2] : null);
+        let dropDeletedShown = false;
+
+        function showDropDeletedState() {
+            if (dropDeletedShown) return;
+            dropDeletedShown = true;
+            const card = document.querySelector('.card');
+            if (window.auditLog) auditLog('⚠️ Secure drop has been removed by owner');
+            if (typeof playProceduralSound === 'function') playProceduralSound('pop');
+            if (card) {
+                card.classList.add('vanish-sand');
+                setTimeout(() => {
+                    window.location.replace('/');
+                }, 800);
+                return;
+            }
+            window.location.replace('/');
+        }
+        window.showDropDeletedState = showDropDeletedState;
+
+        const themeSelect = document.getElementById('settings-theme-select');
+        const storedTheme = localStorage.getItem('emit-theme') || 'dark';
+        const removedThemes = ['rgb-spectrum', 'graphite', 'solstice', 'forest-green'];
+        const migratedTheme = removedThemes.includes(storedTheme) ? 'light' : storedTheme === 'custom' ? 'dark' : storedTheme;
+        const availableThemes = new Set(Array.from(themeSelect ? themeSelect.options : [], option => option.value));
+        const savedTheme = availableThemes.has(migratedTheme) ? migratedTheme : 'dark';
+        if (savedTheme !== storedTheme) localStorage.setItem('emit-theme', savedTheme);
+        document.documentElement.setAttribute('data-theme', savedTheme);
+        localStorage.removeItem('emit-custom-theme');
+        localStorage.removeItem('emit-element-paints');
+
+        if (themeSelect) {
+            themeSelect.value = savedTheme;
+            themeSelect.addEventListener('change', (e) => {
+                const newTheme = e.target.value;
+                document.documentElement.setAttribute('data-theme', newTheme);
+                localStorage.setItem('emit-theme', newTheme);
+            });
+        }
+
+        let paintModeActive = false;
+        const paintModeBtn = document.getElementById('paint-mode-btn');
+
+        let paintToolbar = null;
+
+        function createPaintToolbar() {
+            if (paintToolbar) return;
+            paintToolbar = document.createElement('div');
+            paintToolbar.className = 'paint-toolbar';
+            paintToolbar.innerHTML = `
+                <div class="paint-toolbar-text">
+                    <i class="fa-solid fa-palette"></i> Paint Mode Active
+                </div>
+                <button id="exit-paint-btn" class="btn-pill btn-white btn-sm">Done</button>
+            `;
+            document.body.appendChild(paintToolbar);
+
+            document.getElementById('exit-paint-btn').onclick = (e) => {
+                e.stopPropagation();
+                exitPaintMode();
+            };
+        }
+
+        function exitPaintMode() {
+            paintModeActive = false;
+            document.body.style.cursor = 'default';
+            if (paintToolbar) {
+                paintToolbar.remove();
+                paintToolbar = null;
+            }
+            applySavedElementPaints();
+        }
+
+        function getBestSelector(el) {
+            if (el.id) return `#${el.id}`;
+            let path = [];
+            let current = el;
+            while (current && current.tagName !== 'BODY') {
+                let selector = current.tagName.toLowerCase();
+                if (current.id) {
+                    selector += '#' + current.id;
+                    path.unshift(selector);
+                    break;
+                } else {
+                    let siblings = Array.from(current.parentNode.children).filter(e => e.tagName === current.tagName);
+                    if (siblings.length > 1) {
+                        let index = siblings.indexOf(current) + 1;
+                        selector += `:nth-of-type(${index})`;
+                    }
+                }
+                path.unshift(selector);
+                current = current.parentElement;
+            }
+            return path.join(' > ');
+        }
+
+        function saveElementPaint(selector, prop, val) {
+            const saved = JSON.parse(localStorage.getItem('emit-element-paints') || '{}');
+            if (!saved[selector]) saved[selector] = {};
+            saved[selector][prop] = val;
+            localStorage.setItem('emit-element-paints', JSON.stringify(saved));
+        }
+
+        function applySavedElementPaints() {
+            try {
+                const saved = JSON.parse(localStorage.getItem('emit-element-paints') || '{}');
+                Object.entries(saved).forEach(([selector, styles]) => {
+                    const els = document.querySelectorAll(selector);
+                    els.forEach(el => {
+                        Object.entries(styles).forEach(([prop, val]) => {
+                            el.style.setProperty(prop, val, 'important');
+                        });
+                    });
+                });
+            } catch (e) { }
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!paintModeActive) return;
+            if (e.target.closest('#paint-mode-btn') || e.target.closest('.paint-toolbar') || e.target.tagName === 'INPUT') return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            const el = e.target;
+            const input = document.createElement('input');
+            input.type = 'color';
+
+            const isTextOriented = el.tagName === 'SPAN' || el.tagName === 'P' || el.tagName === 'I' || el.tagName === 'H1' || el.tagName === 'H2' || el.tagName === 'H4';
+
+            input.addEventListener('input', (ev) => {
+                const val = ev.target.value;
+                const selector = getBestSelector(el);
+                if (isTextOriented) {
+                    el.style.setProperty('color', val, 'important');
+                    saveElementPaint(selector, 'color', val);
+                } else {
+                    el.style.setProperty('background-color', val, 'important');
+                    el.style.setProperty('border-color', val, 'important');
+                    saveElementPaint(selector, 'background-color', val);
+                    saveElementPaint(selector, 'border-color', val);
+                }
+
+                if (el.tagName === 'I' && el.parentElement && el.parentElement.tagName === 'BUTTON') {
+                    el.parentElement.style.setProperty('background-color', val, 'important');
+                    el.parentElement.style.setProperty('border-color', val, 'important');
+                    saveElementPaint(getBestSelector(el.parentElement), 'background-color', val);
+                }
+            });
+
+            input.click();
+        }, true);
+
+        function showToast(title, message, type = 'info') {
+            const toast = document.createElement('div');
+            toast.className = `toast toast-${type}`;
+            const content = document.createElement('div');
+            content.className = 'toast-content';
+            const titleElement = document.createElement('div');
+            titleElement.className = 'toast-title';
+            titleElement.textContent = title;
+            const messageElement = document.createElement('div');
+            messageElement.className = 'toast-message';
+            messageElement.textContent = message;
+            content.append(titleElement, messageElement);
+            toast.appendChild(content);
+            const container = document.getElementById('toast-container');
+            if (container) {
+                container.appendChild(toast);
+                setTimeout(() => {
+                    toast.style.opacity = '0';
+                    toast.style.transform = 'translateY(20px)';
+                    setTimeout(() => toast.remove(), 500);
+                }, 4000);
+            }
+        }
+
+        document.addEventListener('contextmenu', (e) => {
+            if (paintModeActive) {
+                e.preventDefault();
+                exitPaintMode();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (paintModeActive) exitPaintMode();
+                const settingsModal = document.getElementById('settings-modal');
+                if (settingsModal && settingsModal.style.display !== 'none') {
+                    settingsModal.style.display = 'none';
+                }
+            }
+        });
+
+        if (paintModeBtn) {
+            paintModeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                paintModeActive = true;
+                document.body.style.cursor = 'crosshair';
+                createPaintToolbar();
+            });
+        }
+
+        function hexToRgb(hex) {
+            const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+            return result ? `${parseInt(result[1], 16)}, ${parseInt(result[2], 16)}, ${parseInt(result[3], 16)}` : null;
+        }
+
+        function adjustColor(color, amount) {
+            let usePound = false;
+            if (color[0] == "#") {
+                color = color.slice(1);
+                usePound = true;
+            }
+            let num = parseInt(color, 16);
+            let r = (num >> 16) + amount;
+            if (r > 255) r = 255; else if (r < 0) r = 0;
+            let b = ((num >> 8) & 0x00FF) + amount;
+            if (b > 255) b = 255; else if (b < 0) b = 0;
+            let g = (num & 0x0000FF) + amount;
+            if (g > 255) g = 255; else if (g < 0) g = 0;
+            return (usePound ? "#" : "") + (g | (b << 8) | (r << 16)).toString(16).padStart(6, '0');
+        }
+
+        function isDarkColor(color) {
+            const hex = color.replace('#', '');
+            const r = parseInt(hex.substr(0, 2), 16);
+            const g = parseInt(hex.substr(2, 2), 16);
+            const b = parseInt(hex.substr(4, 2), 16);
+            const yiq = ((r * 299) + (g * 587) + (b * 114)) / 1000;
+            return (yiq < 128);
+        }
+
+
+        const auditConsole = document.getElementById('audit-console');
+        const auditToggleBtn = document.getElementById('audit-toggle-btn');
+        const auditCloseBtn = document.getElementById('audit-close-btn');
+
+        if (auditToggleBtn) {
+            auditToggleBtn.addEventListener('click', () => {
+                auditConsole.classList.toggle('open');
+                auditToggleBtn.classList.toggle('active', auditConsole.classList.contains('open'));
+            });
+        }
+        if (auditCloseBtn) {
+            auditCloseBtn.addEventListener('click', () => {
+                auditConsole.classList.remove('open');
+                auditToggleBtn.classList.remove('active');
+            });
+        }
+
+        window.auditLog = function (msg) {
+            const body = document.getElementById('audit-log-body');
+            if (body) {
+                const div = document.createElement('div');
+                div.className = 'audit-line';
+                div.textContent = `> ${msg}`;
+                body.appendChild(div);
+                body.scrollTop = body.scrollHeight;
+            }
+        };
+
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playProceduralSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            if (type === 'pop') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.05);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'chime') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(523.25, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(659.25, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0.2, audioCtx.currentTime + 0.05);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.6);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.6);
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', async () => {
+            const settingsBtn = document.getElementById('settings-toggle-btn');
+            const settingsModal = document.getElementById('settings-modal');
+            const settingsClose = document.getElementById('settings-close');
+            const settingsSave = document.getElementById('settings-save');
+            const audioCheck = document.getElementById('settings-audio');
+            const timerCheck = document.getElementById('settings-detailed-timer');
+            const directDiskCheck = document.getElementById('settings-direct-disk');
+
+            if (settingsBtn) {
+                settingsBtn.onclick = () => {
+                    audioCheck.checked = localStorage.getItem('emit-audio') !== 'false';
+                    timerCheck.checked = localStorage.getItem('emit-detailed-timer') === 'true';
+                    if (directDiskCheck) directDiskCheck.checked = localStorage.getItem('emit-direct-disk') === 'true';
+                    settingsModal.style.display = 'flex';
+                };
+            }
+            if (settingsClose) settingsClose.onclick = () => settingsModal.style.display = 'none';
+            if (settingsSave) {
+                settingsSave.onclick = () => {
+                    localStorage.setItem('emit-audio', audioCheck.checked);
+                    localStorage.setItem('emit-detailed-timer', timerCheck.checked);
+                    if (directDiskCheck) localStorage.setItem('emit-direct-disk', directDiskCheck.checked ? 'true' : 'false');
+                    settingsModal.style.display = 'none';
+                    if (typeof showToast === 'function') showToast('Saved', 'Preferences updated.', 'success');
+                };
+            }
+            if (directDiskCheck) {
+                directDiskCheck.onchange = () => {
+                    localStorage.setItem('emit-direct-disk', directDiskCheck.checked ? 'true' : 'false');
+                };
+            }
+
+            const isDropPage = await receiveHostedDrop();
+            if (!isDropPage) {
+                const st = document.getElementById('drop-status');
+                if (st) st.textContent = 'No drop token found. This link may be invalid.';
+                const db = document.getElementById('drop-download-btn');
+                if (db) db.disabled = true;
+            }
+
+        });
+    </script>
+
+</body>
+
+</html>

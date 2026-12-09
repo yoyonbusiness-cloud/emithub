@@ -1,0 +1,38 @@
+{
+  "name": "emit",
+  "version": "1.0.0",
+  "description": "Hyper-speed, zero-knowledge, peer-to-peer file sharing.",
+  "author": "Yoyon",
+  "scripts": {
+    "prestart": "npm run prepare:offline-assets",
+    "start": "node server.js",
+    "build": "npm run prepare:offline-assets",
+    "prepare:offline-assets": "node scripts/prepare-offline-assets.js",
+    "check": "node --check server.js && node --check app.js && node --check shared.js && node --check webrtc.js && node --check hosted-drop.js && node --check activity-tracker.js && node --check lofi-radio.js && node --check eslint.config.js",
+    "lint": "eslint app.js shared.js webrtc.js hosted-drop.js server.js activity-tracker.js lofi-radio.js scripts tests",
+    "smoke": "node tests/smoke.js",
+    "smoke:browser": "node tests/browser-smoke.js",
+    "pretest": "npm run prepare:offline-assets",
+    "test": "npm run check && npm run lint && npm run smoke"
+  },
+  "keywords": [],
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@fortawesome/fontawesome-free": "^6.7.2",
+    "express": "^5.2.1",
+    "jszip": "^3.10.1",
+    "multer": "^2.1.1",
+    "qrcodejs": "^1.0.0",
+    "socket.io": "^4.8.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "puppeteer": "^24.39.0",
+    "socket.io-client": "^4.8.4"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

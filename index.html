@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EmitHub - Secure Peer-to-Peer File Sharing</title>
+    <meta name="description"
+        content="EmitHub is a secure peer-to-peer file sharing tool that allows you to send large files directly to others without intermediate servers.">
+
+    <script>
+        (function () {
+            const storedTheme = localStorage.getItem('emit-theme') || 'dark';
+            const removedThemes = ['rgb-spectrum', 'graphite', 'solstice', 'forest-green', 'lime'];
+            const migratedTheme = removedThemes.includes(storedTheme) ? 'light' : storedTheme;
+            const availableThemes = ['dark', 'light', 'midnight-blue', 'deep-red', 'purple-haze', 'lofi-night'];
+            const theme = availableThemes.includes(migratedTheme) ? migratedTheme : 'dark';
+            if (theme !== storedTheme) localStorage.setItem('emit-theme', theme);
+            document.documentElement.setAttribute('data-theme', theme);
+        })();
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" type="image/png" sizes="256x256" href="favicon.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <link rel="stylesheet" href="styles.css?v=21">
+    <link rel="stylesheet" href="dialog-components.css?v=1">
+
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
+
+    <script>
+        window.EMIT_OFFLINE_LAN = new URLSearchParams(window.location.search).get('offlineLan') === '1';
+        window.EMIT_SERVER_URL = new URLSearchParams(window.location.search).get('server') || '';
+    </script>
+    <script src="vendor/qrcode.min.js"></script>
+    <script src="vendor/jszip.min.js"></script>
+    <script src="vendor/socket.io.min.js"></script>
+    <script src="lofi-radio.js"></script>
+</head>
+
+<body>
+
+    <canvas id="lofi-rain-canvas"></canvas>
+    <canvas id="lofi-aurora-canvas"
+        style="position:fixed;top:0;left:0;width:100vw;height:100vh;pointer-events:none;z-index:0;display:none;opacity:1;"></canvas>
+
+    <div id="fullscreen-drop-overlay" class="fullscreen-drop-overlay">
+        <div class="fullscreen-drop-content">
+            <i class="fa-solid fa-cloud-arrow-up fullscreen-drop-icon"></i>
+            <h2 class="fullscreen-drop-title">Drop Files to Send Securely</h2>
+        </div>
+    </div>
+
+    <header class="site-header">
+        <div class="logo">emit</div>
+        <nav class="nav-links">
+
+            <div id="e2e-badge" class="e2e-badge" style="display:none;">
+                <i class="fa-solid fa-lock"></i>
+                <span>Private & Secure</span>
+            </div>
+            <div style="position: relative; margin-right: 0.5rem; display: flex; align-items: center;">
+                <select id="settings-theme-select" class="form-input"
+                    style="appearance: none; -webkit-appearance: none; background-color: var(--btn-ghost-bg); background-image: url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23888888' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E&quot;); background-repeat: no-repeat; background-position: right 0.75rem center; height: 36px; padding: 0 2rem 0 1rem; color: var(--text-primary); border: 1px solid var(--btn-ghost-border); cursor: pointer; border-radius: 999px; font-weight: 600;">
+                    <option value="dark" style="background: #101318; color: #eef2f6;">Dark</option>
+                    <option value="light" style="background: #f3f8fb; color: #173545;">Light</option>
+                    <option value="midnight-blue" style="background: #071823; color: #e4f6fb;">Midnight</option>
+                    <option value="deep-red" style="background: #1b1215; color: #f6e8e4;">Deep Red</option>
+                    <option value="purple-haze" style="background: #171326; color: #f3edff;">Purple</option>
+                    <option value="lofi-night" style="background: #0b0c16; color: #818cf8;">Lo-Fi Night</option>
+                </select>
+            </div>
+
+
+
+            <div id="live-stats-pill" title="Live site stats"
+                style="display:none;align-items:center;gap:0.65rem;background:var(--surface-tint);border:1px solid var(--card-border);border-radius:999px;padding:0.35rem 0.85rem;font-size:0.75rem;font-weight:600;color:var(--text-secondary);white-space:nowrap;">
+                <span style="display:flex;align-items:center;gap:0.3rem;">
+                    <i class="fa-solid fa-circle"
+                        style="font-size:0.45rem;color:var(--accent-emerald);animation:pulse-dot 2s ease-in-out infinite;"></i>
+                    <span id="live-stat-users">—</span>
+                    <span style="color:var(--text-muted);">online</span>
+                </span>
+                <span style="width:1px;height:12px;background:var(--card-border);"></span>
+                <span style="display:flex;align-items:center;gap:0.3rem;">
+                    <i class="fa-solid fa-link" style="font-size:0.65rem;color:var(--accent-emerald);"></i>
+                    <span id="live-stat-links">—</span>
+                    <span style="color:var(--text-muted);">links</span>
+                </span>
+            </div>
+
+
+
+
+
+
+            <!-- Report/Suggest removed per UI request -->
+            <button id="audit-toggle-btn" class="btn-audit-toggle" title="Privacy Audit Console">
+                <i class="fa-solid fa-terminal"></i>
+                <span>Audit</span>
+            </button>
+            <button id="settings-toggle-btn" class="btn-audit-toggle" title="Settings">
+                <i class="fa-solid fa-gear"></i>
+                <span>Settings</span>
+            </button>
+            <button id="shortcuts-toggle-btn" class="btn-audit-toggle" title="Keyboard Shortcuts">
+                <i class="fa-solid fa-keyboard"></i>
+                <span>Keys</span>
+            </button>
+            <!-- Updates removed per UI request -->
+            <span class="status-indicator" id="status-indicator">
+                <span class="status-dot disconnected"></span>
+                <span class="status-text">OFFLINE</span>
+            </span>
+        </nav>
+    </header>
+
+    <div class="emit-tabs-shell">
+        <div id="emit-tabs-bar" class="emit-tabs-bar" role="tablist" aria-label="Open workspaces">
+            <button type="button" class="emit-tab active" id="emit-tab-home" data-tab-id="home"
+                role="tab" aria-controls="screen-room" aria-selected="true" tabindex="0" aria-label="Home">
+            <i class="fa-solid fa-house" aria-hidden="true"></i>
+            <span>Home</span>
+            </button>
+        </div>
+        <button type="button" id="search-palette-btn" class="emit-tab-search"
+            aria-label="Open command palette" title="Search actions and shortcuts">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <span>Search...</span>
+        </button>
+    </div>
+
+    <div id="shortcuts-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal shortcuts-dialog" role="dialog" aria-modal="true"
+            aria-labelledby="shortcuts-title" aria-describedby="shortcuts-description">
+            <button class="top-close-btn" id="shortcuts-modal-close" title="Close" aria-label="Close keyboard shortcuts"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <div class="shortcuts-heading">
+                <h2 class="drop-modal-title" id="shortcuts-title">Keyboard Shortcuts</h2>
+                <p class="drop-modal-desc" id="shortcuts-description">
+                    Quick actions for power users <span id="shortcuts-os-label" class="shortcuts-platform"></span>
+                </p>
+            </div>
+            <div id="shortcuts-list" class="shortcuts-list" role="list"></div>
+            <script>
+                (function () {
+                    const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+                    const label = document.getElementById('shortcuts-os-label');
+                    const list = document.getElementById('shortcuts-list');
+                    if (label) label.textContent = isMac ? 'Mac' : 'Windows / Linux';
+                    const shortcuts = isMac ? [
+                        ['⌘ + V', 'Paste & Send'],
+                        ['⌘ + D', 'Destroy Vault'],
+                        ['⌘ + K', 'Command Palette'],
+                        ['⌥ + P', 'Creator Profile'],
+                        ['⌥ + N', 'New Workspace'],
+                        ['/', 'Command Palette'],
+                        ['Esc', 'Close Modals'],
+                        ['Tab', 'Navigate'],
+                        ['Return', 'Select']
+                    ] : [
+                        ['Ctrl + V', 'Paste & Send'],
+                        ['Ctrl + D', 'Destroy Vault'],
+                        ['Ctrl + K', 'Command Palette'],
+                        ['Alt + P', 'Creator Profile'],
+                        ['Alt + N', 'New Workspace'],
+                        ['/', 'Command Palette'],
+                        ['Esc', 'Close Modals'],
+                        ['Tab', 'Navigate'],
+                        ['Enter', 'Select']
+                    ];
+
+                    if (list) list.innerHTML = shortcuts.map(([key, description]) =>
+                        `<div class="shortcut-item" role="listitem"><kbd class="shortcut-key">${key}</kbd><span class="shortcut-action">${description}</span></div>`
+                    ).join('');
+                })();
+            </script>
+        </div>
+    </div>
+
+    <div id="patch-notes-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem; max-width: 760px;">
+            <button class="top-close-btn" id="patch-notes-close" title="Close" aria-label="Close patch notes"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <div class="drop-modal-title" style="margin-bottom: 0.5rem; display:flex; align-items:center; gap:0.65rem;">
+                <span>Patch Notes</span>
+            </div>
+            <div class="drop-modal-desc" style="margin-bottom: 1.5rem; color: var(--text-muted);">Latest updates and
+                features in EmitHub.</div>
+            <section
+                style="background: var(--btn-ghost-bg); border: 1px solid var(--card-border); border-radius: 18px; padding: 1.1rem 1.2rem;">
+                <div
+                    style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem; margin-bottom:0.6rem;">
+                    <strong style="color: var(--text-pure); font-size: 1rem;">August 2026 Release</strong>
+                    <span
+                        style="font-size: 0.75rem; color: var(--accent-emerald); letter-spacing: 0.08em; text-transform: uppercase;">August
+                        2026</span>
+                </div>
+                <ul
+                    style="margin:0; padding-left:1.1rem; color: var(--text-secondary); line-height:1.7; display:grid; gap:0.75rem;">
+                    <li><strong style="color:var(--text-pure);">Direct-to-Disk Saving</strong>: On supported desktop
+                        browsers, choose a save location and stream incoming chunks there. Mobile browsers that do not
+                        support file picking stage the transfer in private browser storage, then offer a download.
+                        Staged files are not automatically saved to the device's Downloads folder.</li>
+                    <li><strong style="color:var(--text-pure);">Local Nearby Drop</strong>: Discover and send files
+                        directly to devices on the same Wi-Fi network without typing codes or copying links.</li>
+                    <li><strong style="color:var(--text-pure);">Security Shield</strong>: Safety warnings and
+                        confirmations before saving executable or suspicious file types.</li>
+                </ul>
+            </section>
+        </div>
+    </div>
+
+    <main id="main-content">
+    <div id="screen-room" class="screen active" role="tabpanel" aria-labelledby="emit-tab-home" aria-hidden="false" tabindex="0">
+        <div class="hero-split">
+
+            <div class="hero-text-side">
+                <span class="eyebrow">File sharing</span>
+                <h1 class="hero-title">Share files</h1>
+                <p class="hero-subtitle">Send to a room or create a download link.</p>
+                <div class="home-actions" id="home-action-buttons">
+                    <h2 class="home-actions-heading">Choose how to share</h2>
+                    <button type="button" id="show-generate-btn" class="home-action home-action-primary" aria-pressed="true">
+                        <span class="home-action-icon"><i class="fa-solid fa-network-wired" aria-hidden="true"></i></span>
+                        <span class="home-action-copy">
+                            <span class="home-action-title">Create room</span>
+                            <span class="home-action-description">Start a room and share its code.</span>
+                        </span>
+                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" id="show-join-btn" class="home-action" aria-pressed="false">
+                        <span class="home-action-icon"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i></span>
+                        <span class="home-action-copy">
+                            <span class="home-action-title">Join room</span>
+                            <span class="home-action-description">Enter a room code.</span>
+                        </span>
+                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" id="show-hosted-btn" class="home-action" aria-pressed="false">
+                        <span class="home-action-icon"><i class="fa-solid fa-link" aria-hidden="true"></i></span>
+                        <span class="home-action-copy">
+                            <span class="home-action-title">Hosted Link</span>
+                            <span class="home-action-description">Create a link to download later.</span>
+                        </span>
+                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <details class="hero-security">
+                    <summary><i class="fa-solid fa-lock" aria-hidden="true"></i> How privacy works</summary>
+                    <p><strong>Security:</strong> Vault transfers are end-to-end encrypted in the browser. Hosted links store encrypted file data for download; room codes, link access, and normal web metadata may still be visible to the service/network you use.</p>
+                </details>
+            </div>
+
+            <div class="hero-card-side">
+                <div class="sleek-card">
+
+                    <div id="action-selection-panel" class="card-panel">
+                        <div class="card-header-main"
+                            style="display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 1.5rem; border-bottom: 1px solid var(--surface-divider); width: 100%;">
+                            <div style="display: flex; align-items: center; gap: 14px;">
+                                <div
+                                    style="width: 36px; height: 36px; border-radius: 50%; background: var(--surface-tint); display: flex; align-items: center; justify-content: center; border: 1px solid var(--surface-tint-border); flex-shrink: 0;">
+                                    <i class="fa-solid fa-server"
+                                        style="font-size: 0.9rem; color: var(--text-secondary);"></i>
+                                </div>
+                                <div style="display: flex; flex-direction: column;">
+                                    <span class="card-user"
+                                        style="font-size: 0.9rem; font-weight: 700; color: var(--text-pure); letter-spacing: -0.01em;">Recent
+                                        activity</span>
+                                    <span class="card-status"
+                                        style="font-size: 0.75rem; color: var(--text-muted);">Rooms and links</span>
+                                </div>
+                            </div>
+                            <div style="display: flex; gap: 0.85rem; align-items: center; margin-left: auto;">
+                                <button id="activity-tab-tracker" class="btn-text active"
+                                    style="font-weight: 700; font-size: 0.8rem; padding-bottom: 2px; border-bottom: 2px solid var(--accent-emerald);">Tracker</button>
+                                <button id="activity-tab-nearby" class="btn-text"
+                                    style="font-weight: 500; font-size: 0.8rem; padding-bottom: 2px; color: var(--text-secondary);">Nearby</button>
+                                <button id="activity-tab-discovery" class="btn-text"
+                                    style="font-weight: 500; font-size: 0.8rem; padding-bottom: 2px; color: var(--text-secondary);">Discovery</button>
+                            </div>
+                        </div>
+                        <div class="card-body" id="activity-tracker-body" style="padding: 1.5rem 15px;">
+                            <p class="placeholder-text" id="activity-empty-text"
+                                style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin: 0;">No active room yet. Create a vault, join a workspace, or generate a hosted link to start.</p>
+                        </div>
+                        <div class="card-body" id="activity-nearby-body"
+                            style="padding: 1.25rem 15px; min-height: 280px; display: none;">
+                            <div
+                                style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.75rem;">
+                                <span
+                                    style="font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.05em;">Devices
+                                    on Same Network</span>
+                                <span id="nearby-radar-pulse"
+                                    style="display:flex; align-items:center; gap:5px; font-size:0.75rem; color:var(--accent-emerald);">
+                                    <i class="fa-solid fa-circle"
+                                        style="font-size:0.45rem; animation:pulse-dot 1.5s infinite;"></i> Scanning
+                                </span>
+                            </div>
+                            <div id="nearby-devices-list"
+                                style="display:flex; flex-direction:column; gap:0.6rem; max-height:320px; overflow-y:auto;">
+                                <p
+                                    style="color:var(--text-muted); font-size:0.85rem; text-align:center; padding:1rem 0;">
+                                    No other devices detected on this network yet.<br><span
+                                        style="font-size:0.75rem; color:var(--text-muted);">Open Emit on another device
+                                        on the same Wi-Fi.</span></p>
+                            </div>
+                        </div>
+                        <div class="card-body" id="activity-discovery-body"
+                            style="padding: 1.5rem 15px; display: none;">
+                            <div style="margin-bottom: 0.75rem;">
+                                <input type="text" id="tracker-discovery-search" class="form-input"
+                                    placeholder="Search rooms by name or code..."
+                                    style="font-size:0.8rem; padding: 0.4rem 0.75rem; background: var(--card-elevated);">
+                            </div>
+                            <div id="tracker-public-rooms-list"
+                                style="display:flex; flex-direction:column; gap:0.5rem; max-height:220px; overflow-y:auto;">
+                                <p style="color:var(--text-muted); font-size:0.85rem;">No public rooms available.</p>
+                            </div>
+                        </div>
+
+
+                    </div>
+
+                    <div id="share-workspace-panel" class="card-panel" style="display: none;">
+                        <div class="card-header">
+                            <div class="card-header-left">
+                                <div class="avatar-ring is-active"><i class="fa-solid fa-lock"></i></div>
+                                <div class="card-title-group">
+                                    <span class="card-user">Create a room</span>
+                                    <span class="card-status active-text">Review settings, then start</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card-body centered-panel">
+                            <span class="form-label text-center">Room code</span>
+                            <div class="code-display-giant">
+                                <span id="display-room-code-home">----</span>
+                                <button id="btn-copy-code-home" title="Copy" aria-label="Copy room code"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+                            </div>
+
+                            <div class="custom-word-area" style="margin-top: 1rem; width: 100%;">
+                                <span class="form-label text-center">Password (optional)</span>
+                                <input type="text" id="custom-word-input" class="form-input text-center"
+                                    placeholder="Secret Password" maxlength="32" autocomplete="off">
+                            </div>
+
+                            <div class="custom-word-area" style="margin-top: 1rem; width: 100%;">
+                                <span class="form-label text-center">Close room after inactivity</span>
+                                <select id="inactivity-timer-select" class="form-input text-center"
+                                    style="text-align-last: center;">
+                                    <option value="0">Never</option>
+                                    <option value="5">5 Minutes</option>
+                                    <option value="10">10 Minutes</option>
+                                    <option value="15">15 Minutes</option>
+                                    <option value="30">30 Minutes</option>
+                                    <option value="60">60 Minutes</option>
+                                </select>
+                            </div>
+
+                            <div class="custom-word-area" style="margin-top: 1rem; width: 100%;">
+                                <label
+                                    style="display:flex; align-items:center; gap:0.65rem; color:var(--text-secondary); font-size:0.85rem; cursor:pointer; margin-bottom: 0.75rem;">
+                                    <input type="checkbox" id="enable-schedule-checkbox"
+                                        onchange="document.getElementById('recurring-schedule-inputs').style.display=this.checked?'flex':'none'">
+                                    <span>Set room hours</span>
+                                </label>
+                                <div id="recurring-schedule-inputs" style="display:none; gap: 0.5rem;">
+                                    <input type="time" id="recurring-open-time" class="form-input text-center"
+                                        style="flex: 1;">
+                                    <input type="time" id="recurring-close-time" class="form-input text-center"
+                                        style="flex: 1;">
+                                </div>
+                            </div>
+
+                            <label
+                                style="display:flex; align-items:center; gap:0.65rem; margin-top:1rem; color:var(--text-secondary); font-size:0.85rem; width:100%;">
+                                <input type="checkbox" id="public-room-checkbox">
+                                <span>Show in public room list</span>
+                            </label>
+
+                            <label
+                                style="display:flex; align-items:center; gap:0.65rem; margin-top:1rem; color:var(--text-secondary); font-size:0.85rem; width:100%;">
+                                <input type="checkbox" id="force-spectator-checkbox">
+                                <span>Everyone joins as a spectator</span>
+                            </label>
+
+                            <div id="public-room-details"
+                                style="display: none; margin-top: 1rem; width: 100%; text-align: left;">
+                                <div style="margin-bottom: 0.75rem;">
+                                    <span class="form-label">Room Name</span>
+                                    <input type="text" id="public-room-name" class="form-input"
+                                        placeholder="Required — e.g. Quiet Chat" maxlength="30" autocomplete="off">
+                                </div>
+                                <div style="margin-bottom: 0.75rem;">
+                                    <span class="form-label">Room Purpose / Description</span>
+                                    <select id="public-room-desc" class="form-input"
+                                        style="width: 100%; background: var(--card-elevated); color: var(--text-primary); border: 1px solid var(--card-border);">
+                                        <option value="General File Sharing">General File Sharing</option>
+                                        <option value="Colleague Collaboration">Colleague Collaboration</option>
+                                        <option value="Academic Study Group">Academic Study Group</option>
+                                        <option value="Media & Photos Share">Media & Photos Share</option>
+                                        <option value="Temporary Quick Drop">Temporary Quick Drop</option>
+                                    </select>
+                                </div>
+                                <div
+                                    style="padding: 0.75rem; border-radius: 6px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.2); font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4;">
+                                    <span
+                                        style="color: var(--accent-danger); font-weight: 700; display: block; margin-bottom: 0.25rem;">⚠️
+                                        SAFETY NOTICE & TERMS</span>
+                                    We do not support any abuse or bad use on this site and find it absolutely
+                                    disgusting. Please use it well and for good reasons. We are all humans after all
+                                    with feelings, and you are not the only human.
+                                </div>
+                            </div>
+
+                            <div class="action-row" style="margin-top:2rem;">
+                                <button id="cancel-share-btn" class="btn-text">Cancel</button>
+                                <button id="final-join-generated-btn" class="btn-pill btn-white btn-sm"
+                                    style="margin-left:auto;">Start room <i class="fa-solid fa-arrow-right"></i></button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="join-workspace-panel" class="card-panel" style="display: none;">
+                        <div class="card-header">
+                            <div class="card-header-left">
+                                <div class="avatar-ring is-active"><i class="fa-solid fa-right-to-bracket"></i></div>
+                                <div class="card-title-group" style="padding: 1rem 0;">
+                                    <span class="card-user">Join a room</span>
+                                    <span class="card-status">Enter the room code</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div style="margin-bottom: 1.25rem;">
+                                <span class="form-label">Room code</span>
+                                <input type="text" id="room-id-input" class="form-input" placeholder="e.g. A8B2-X9M4"
+                                    autocomplete="off" maxlength="15">
+                            </div>
+
+                            <div style="margin-bottom: 1.25rem;">
+                                <span class="form-label">Password (if needed)</span>
+                                <input type="text" id="join-secret-input" class="form-input" placeholder="Room password"
+                                    autocomplete="off" maxlength="32">
+                            </div>
+
+                            <label
+                                style="display:flex; align-items:center; gap:0.65rem; margin-bottom:1rem; color:var(--text-secondary); font-size:0.85rem;">
+                                <input type="checkbox" id="spectator-mode-checkbox">
+                                <span>Join as Spectator (receive only, no sending)</span>
+                            </label>
+
+                            <div class="action-row" style="margin-top:1rem;">
+                                <button id="cancel-join-btn" class="btn-text">Cancel</button>
+                                <button id="join-btn" class="btn-pill btn-white btn-sm"
+                                    style="margin-left:auto;">Join</button>
+                            </div>
+                            <button id="browse-public-rooms-btn" class="btn-text"
+                                style="margin-top:0.75rem; font-size:0.8rem; color:var(--accent-emerald); width:100%; text-align:center;">
+                                <i class="fa-solid fa-globe"></i> Browse Public Rooms
+                            </button>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="screen-transfer" class="screen" role="tabpanel" aria-labelledby="emit-tab-home" aria-hidden="true" tabindex="0">
+        <div class="dashboard-area">
+            <div class="sleek-card full-width">
+
+                <div class="card-header">
+                    <div class="card-header-left">
+                        <div class="avatar-ring is-active"><i class="fa-solid fa-network-wired"></i></div>
+                        <div class="card-title-group">
+                            <span class="card-user">Workspace: <span id="current-room-display">----</span></span>
+                            <span class="card-status active-text">Connected</span>
+                        </div>
+                    </div>
+
+                    <div id="p2p-expiry-timer" class="timer-badge" style="display:flex;">
+                        <i class="fa-solid fa-clock"></i>
+                        <span id="p2p-expiry-text">no time specified</span>
+                    </div>
+
+                    <div class="card-header-right" style="display:flex; gap: 0.75rem;">
+                        <button id="leave-btn" class="btn-pill btn-ghost btn-sm">Leave</button>
+                        <button id="destroy-btn" class="btn-pill btn-danger btn-sm">Destroy</button>
+                    </div>
+                </div>
+
+                <div class="card-body dashboard-grid">
+
+                    <div class="dashboard-info">
+                        <div class="tiny-label">SHARE CODE</div>
+                        <div class="box-sleek">
+                            <span id="display-room-code" class="mono-text">----</span>
+                            <button id="btn-copy-code" class="btn-icon" aria-label="Copy room code"><i class="fa-solid fa-copy"></i></button>
+                        </div>
+
+                        <div class="tiny-label">DIRECT LINK</div>
+                        <div class="box-sleek">
+                            <span class="prefix" id="url-prefix">emit/</span>
+                            <input type="text" id="share-url" class="mono-text" readonly>
+                            <button id="btn-copy-link" class="btn-icon" aria-label="Copy share link"><i class="fa-solid fa-link"></i></button>
+                        </div>
+
+                        <div id="qrcode" class="qr-box"></div>
+
+                        <div class="peer-management">
+                            <div
+                                style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                                <div class="tiny-label" style="margin-bottom: 0;">CONNECTED PEERS</div>
+                                <label id="owner-force-spectator-control"
+                                    style="display:none; align-items:center; gap:0.5rem; color:var(--text-secondary); font-size:0.75rem; margin-bottom:0; cursor:pointer;">
+                                    <input type="checkbox" id="toggle-force-spectator"> Force Spectator
+                                </label>
+                            </div>
+                            <div id="peer-list" class="peer-list-box">
+                                <div class="empty-peers">Waiting for peers to join...</div>
+                            </div>
+                        </div>
+
+                        <div class="room-chat-area">
+                            <div class="tiny-label">ROOM ACTIVITY & CHAT</div>
+                            <div id="chat-log" class="chat-log-box">
+                                <div class="chat-placeholder">
+                                    <p>Room chat is relayed by the server and up to 50 recent messages are kept in
+                                        memory while the room is active.</p>
+                                </div>
+                            </div>
+                            <div id="chat-typing-indicator" class="chat-typing-indicator" style="display: none;">
+                                <div class="typing-bubble">
+                                    <span class="typing-dot"></span>
+                                    <span class="typing-dot"></span>
+                                    <span class="typing-dot"></span>
+                                </div>
+                                <span class="typing-text">Someone is typing...</span>
+                            </div>
+                            <div class="chat-input-row">
+                                <input type="text" id="chat-input" class="form-input"
+                                    placeholder="Message your peers securely...">
+                                <button id="send-chat-btn" class="btn-chat-send" title="Send Message" aria-label="Send message"><i
+                                        class="fa-solid fa-arrow-up"></i></button>
+                            </div>
+                            <div
+                                style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; margin-bottom: 0.5rem;">
+                                <input type="checkbox" id="ephemeral-chat-checkbox">
+                                <label for="ephemeral-chat-checkbox"
+                                    style="font-size: 0.75rem; color: var(--text-secondary); cursor: pointer;">Ephemeral
+                                    (Self-destruct after read)</label>
+                            </div>
+                            <div class="quick-reactions" id="quick-reactions">
+                                <button class="reaction-btn" data-reaction="✅" aria-label="React: Done" title="Done">✅</button>
+                                <button class="reaction-btn" data-reaction="❤️" aria-label="React: Love" title="Love">❤️</button>
+                                <button class="reaction-btn" data-reaction="👍" aria-label="React: Agree" title="Agree">👍</button>
+                                <button class="reaction-btn" data-reaction="🎉" aria-label="React: Celebrate" title="Celebrate">🎉</button>
+                                <button class="reaction-btn" data-reaction="🚀" aria-label="React: Fast" title="Fast">🚀</button>
+                                <button class="reaction-btn" data-reaction="🙏" aria-label="React: Thanks" title="Thanks">🙏</button>
+                                <button class="reaction-btn" data-reaction="😮" aria-label="React: Wow" title="Wow">😮</button>
+                                <button class="reaction-btn" data-reaction="👏" aria-label="React: Clap" title="Clap">👏</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="dashboard-action">
+                        <div class="dropzone" id="drop-zone">
+                            <input type="file" id="file-input" hidden multiple>
+                            <input type="file" id="folder-input" hidden multiple webkitdirectory>
+                            <i class="fa-solid fa-cloud-arrow-up drop-icon"></i>
+                            <div class="drop-text">Drag files or folders here</div>
+                            <div
+                                style="display:flex; gap: 0.75rem; margin-top:1.5rem; flex-wrap: wrap; justify-content: center;">
+                                <button class="btn-pill btn-ghost btn-sm" id="browse-btn">Browse Files</button>
+                                <button class="btn-pill btn-ghost btn-sm" id="browse-folder-btn"><i
+                                        class="fa-solid fa-folder-open"></i> Send Folder</button>
+                            </div>
+                            <div class="stealth-mode-toggle-area"
+                                style="margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.75rem; color: var(--text-secondary); font-size: 0.8rem; text-align: left; width: 100%; max-width: 280px; margin-left: auto; margin-right: auto;">
+                                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                                    <input type="checkbox" id="stealth-mode-checkbox">
+                                    <label for="stealth-mode-checkbox">Strip Metadata</label>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                                    <input type="checkbox" id="schedule-checkbox">
+                                    <label for="schedule-checkbox">Schedule Transfer</label>
+                                </div>
+                                <div id="schedule-time-container" style="display: none; width: 100%;">
+                                    <select id="schedule-time-select" class="form-input"
+                                        style="font-size: 0.8rem; padding: 0.4rem; background: var(--card-surface); border-color: var(--card-border); color: var(--text-pure); border-radius: 8px; width: 100%; text-align: left; text-align-last: left; font-weight: 500;">
+                                        <option value="1">In 1 Minute</option>
+                                        <option value="5">In 5 Minutes</option>
+                                        <option value="10">In 10 Minutes</option>
+                                        <option value="15">In 15 Minutes</option>
+                                        <option value="30">In 30 Minutes</option>
+                                        <option value="60">In 1 Hour</option>
+                                        <option value="120">In 2 Hours</option>
+                                    </select>
+                                </div>
+                                <div style="display: flex; flex-direction: column; gap: 0.25rem; width: 100%;">
+                                    <label for="file-note-input"
+                                        style="color: var(--text-secondary); font-size: 0.8rem;">Attach Sticky
+                                        Note</label>
+                                    <textarea id="file-note-input" class="form-input"
+                                        style="font-size: 0.8rem; height: 50px; resize: none; padding: 0.4rem; background: var(--card-surface); border-color: var(--card-border); color: var(--text-pure); border-radius: 8px; width: 100%;"
+                                        placeholder="Receiver reads this before downloading..."></textarea>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <ul id="transfers-container" class="transfers-list" style="display:none;"></ul>
+
+            </div>
+        </div>
+    </div>
+    </main>
+
+    <div id="audit-console" class="audit-console">
+        <div class="audit-header">
+            <div class="audit-title">
+                <i class="fa-solid fa-terminal"></i>
+                <span>Privacy Audit Console</span>
+            </div>
+            <button id="audit-close-btn" class="btn-icon" aria-label="Close audit log"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="audit-subtitle">Real-time log of every security step. All encryption runs in your browser. Data
+            remains private to this browser instance.</div>
+        <div id="audit-log-body" class="audit-log-body">
+
+        </div>
+    </div>
+
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-row">
+                <div class="footer-brand">YOYON</div>
+                <div class="footer-socials">
+                    <a href="https://paypal.me/FlyingKeyboard" class="btn-donate" title="Support on PayPal"
+                        target="_blank" rel="noopener">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.076 21.337H2.47a.641.641 0 0 1-.633-.74L4.944.901C5.026.382 5.474 0 5.998 0h7.46c2.57 0 4.578.543 5.69 1.81 1.01 1.15 1.304 2.42 1.012 4.287-.023.143-.047.288-.077.437-.983 5.05-4.349 6.797-8.647 6.797h-2.19c-.524 0-.968.382-1.05.9l-1.12 7.106zm14.146-14.42a3.35 3.35 0 0 0-.607-.541c-.013.076-.026.175-.041.254-.93 4.778-4.005 7.201-9.138 7.201h-2.19a.563.563 0 0 0-.556.479l-1.187 7.527h-.506l-.24 1.516a.56.56 0 0 0 .554.647h3.882c.46 0 .85-.334.922-.788.06-.26.76-4.852.816-5.09a.932.932 0 0 1 .923-.788h.58c3.76 0 6.705-1.528 7.565-5.946.36-1.847.174-3.388-.777-4.471z"/></svg>
+                        Donate
+                    </a>
+                    <a href="http://www.youtube.com/@Yoyon23" target="_blank" rel="noopener" title="YouTube"
+                        class="social-icon">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+                    </a>
+                    <a href="https://www.tiktok.com/@yoyon23y" target="_blank" rel="noopener" title="TikTok"
+                        class="social-icon">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
+                    </a>
+                    <a href="https://www.instagram.com/yoyon16_/" target="_blank" rel="noopener" title="Instagram"
+                        class="social-icon">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.406-11.845a1.44 1.44 0 1 0 0 2.881 1.44 1.44 0 0 0 0-2.881z"/></svg>
+                    </a>
+                    <a href="https://github.com/yoyonbusiness-cloud/emithub.git" target="_blank" rel="noopener"
+                        title="GitHub" class="social-icon">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+                    </a>
+                </div>
+            </div>
+            <div class="footer-divider"></div>
+            <div class="footer-bottom">
+                <p style="color: var(--text-muted); font-size: 0.9rem;">&copy; 2026 Yoyon. All rights reserved.</p>
+                <a href="mailto:yoyonbusiness@gmail.com"
+                    style="color: var(--text-muted); font-size: 0.9rem; text-decoration: none; transition: color 0.2s;"
+                    onmouseover="this.style.color='var(--text-pure)'"
+                    onmouseout="this.style.color='var(--text-muted)'">yoyonbusiness@gmail.com</a>
+            </div>
+        </div>
+    </footer>
+
+    <div id="toast-container" class="toast-container"></div>
+
+
+    <div id="leave-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem;">
+            <button class="top-close-btn" id="leave-modal-close" title="Close" aria-label="Close leave workspace dialog"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <h2 class="drop-modal-title" style="margin-bottom: 0.5rem;">Leave Workspace</h2>
+            <div class="drop-modal-desc" style="margin-bottom: 2rem; color: var(--text-muted);">Select how you want
+                to handle your files upon exiting.</div>
+
+            <div class="exit-strategies">
+                <label class="exit-strategy-card">
+                    <input type="radio" name="exit-strategy" value="standard" checked>
+                    <div class="strategy-info">
+                        <strong>Standard Exit</strong>
+                        <span>Leave the workspace now. Other members can continue sharing.</span>
+                    </div>
+                </label>
+                <label class="exit-strategy-card">
+                    <input type="radio" name="exit-strategy" value="peer">
+                    <div class="strategy-info">
+                        <strong>Follow Last Peer</strong>
+                        <span>Automatically close the room when everyone else leaves.</span>
+                    </div>
+                </label>
+                <label class="exit-strategy-card">
+                    <input type="radio" name="exit-strategy" value="timer">
+                    <div class="strategy-info">
+                        <strong>Safety Timer</strong>
+                        <span>Self-destruct after <input type="number" id="leave-timer-min" value="5" min="1" max="60"
+                                style="width: 50px; background: transparent; border: 1px solid var(--card-border); color: var(--text-pure); border-radius: 4px; padding: 2px 4px;">
+                            minutes.</span>
+                    </div>
+                </label>
+            </div>
+
+            <div class="drop-modal-btns" style="margin-top: 2rem;">
+                <button id="leave-cancel-btn" class="btn-pill btn-ghost">Cancel</button>
+                <button id="leave-confirm-btn" class="btn-pill btn-primary">Confirm & Leave</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="file-note-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem; max-width: 480px;">
+            <button class="top-close-btn" id="file-note-close-btn" title="Close" aria-label="Close file note"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1rem;">
+                <div
+                    style="width:36px; height:36px; border-radius:50%; background:rgba(99,102,241,0.12); border:1px solid rgba(99,102,241,0.25); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                    <i class="fa-solid fa-note-sticky" style="color:var(--accent-emerald); font-size:0.9rem;"></i>
+                </div>
+                <h2 class="drop-modal-title" style="margin:0;">Note from Sender</h2>
+            </div>
+            <div id="file-note-content"
+                style="background:var(--btn-ghost-bg); border:1px solid var(--card-border); border-radius:10px; padding:1rem 1.25rem; font-size:0.95rem; color:var(--text-primary); line-height:1.6; margin-bottom:1.75rem; white-space:pre-wrap; word-break:break-word;">
+            </div>
+            <div class="drop-modal-btns">
+                <button id="file-note-ok-btn" class="btn-pill btn-ghost">Close</button>
+                <button id="file-note-download-btn" class="btn-pill btn-primary" style="display:none;"><i
+                        class="fa-solid fa-download" style="margin-right:0.4rem;"></i>Save File</button>
+            </div>
+        </div>
+    </div>
+
+
+    <div id="destroy-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem;">
+            <button class="top-close-btn" id="destroy-modal-close" title="Close" aria-label="Close destruction dialog"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <h2 class="drop-modal-title" style="margin-bottom: 0.5rem;">Destroy Workspace?</h2>
+            <div class="drop-modal-desc" id="destroy-request-text"
+                style="margin-bottom: 1.5rem; color: var(--text-muted);">
+                This will instantly wipe all encryption keys and files for BOTH users. Your peer must agree to proceed.
+            </div>
+
+            <div class="drop-modal-btns" style="flex-direction: column; gap: 0.75rem;">
+                <button id="destroy-confirm-btn" class="btn-pill btn-danger" style="width: 100%;">Request Instant
+                    Wipe</button>
+                <button id="destroy-cancel-btn" class="btn-pill btn-ghost" style="width: 100%;">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="drop-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal drop-modal--hosted">
+            <button class="top-close-btn" id="drop-modal-close" title="Close" aria-label="Close hosted link dialog"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+
+            <form id="drop-modal-form" class="hosted-modal-form">
+                    <div class="hosted-modal-heading">
+                        <div class="hosted-modal-heading-copy">
+                            <h2 class="drop-modal-title">Create a link</h2>
+                            <div class="drop-modal-desc" id="drop-modal-desc">Choose an expiry and add your files.</div>
+                        </div>
+                    </div>
+
+                    <section class="hosted-modal-section">
+                        <div class="hosted-modal-section-label">Link expiry</div>
+                        <div class="time-selector-group" id="drop-expiry-controls">
+                            <div style="flex: 1;">
+                                <span class="form-label">Hours</span>
+                                <input type="number" id="drop-hours" class="form-input text-center" value="1" min="0"
+                                    max="48" step="1" inputmode="numeric">
+                            </div>
+                            <div style="flex: 1;">
+                                <span class="form-label">Minutes</span>
+                                <input type="number" id="drop-minutes" class="form-input text-center" value="0" min="0"
+                                    max="59" step="1" inputmode="numeric">
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="hosted-modal-section">
+                        <div class="hosted-modal-section-label">Files</div>
+                        <div class="drop-mode-cards">
+                            <button type="button" id="drop-modal-file-trigger" class="drop-mode-card">
+                                <span class="drop-mode-icon"><i class="fa-solid fa-arrow-up-from-bracket"></i></span>
+                                <span class="drop-mode-copy">
+                                    <span class="drop-mode-name">Choose files</span>
+                                    <span class="drop-mode-desc">Encrypted before upload · Up to 50 GB</span>
+                                </span>
+                                <i class="fa-solid fa-chevron-right drop-mode-arrow" aria-hidden="true"></i>
+                            </button>
+                        </div>
+
+                        <input type="file" id="drop-modal-file-input" hidden multiple>
+                        <div class="drop-modal-file" id="drop-modal-filename">No files selected</div>
+                    </section>
+
+                    <section class="hosted-modal-section">
+                        <div class="hosted-modal-section-label">Link details</div>
+                        <div class="hosted-modal-settings-grid">
+                            <div class="hosted-modal-setting">
+                                <label class="hosted-modal-toggle" for="zip-bundle-checkbox">
+                                    <input type="checkbox" id="zip-bundle-checkbox">
+                                    <span>Bundle as ZIP</span>
+                                </label>
+                                <div id="zip-name-area" class="hosted-zip-name" style="display:none;">
+                                    <label class="form-label" for="drop-name-input">ZIP filename</label>
+                                    <input type="text" id="drop-name-input" class="form-input" placeholder="shared-files.zip"
+                                        autocomplete="off">
+                                </div>
+                            </div>
+
+                            <div class="hosted-modal-setting">
+                                <label class="form-label" for="drop-nickname-input">Link name (optional)</label>
+                                <input type="text" id="drop-nickname-input" class="form-input" placeholder="e.g. Project Files"
+                                    autocomplete="off">
+                            </div>
+                        </div>
+                    </section>
+
+                    <div id="access-controls-section" class="hosted-modal-access">
+                        <div class="hosted-modal-access-heading">Download limits</div>
+                        <div class="hosted-modal-access-options">
+                            <label class="hosted-modal-toggle" for="timed-window-checkbox">
+                                <input type="checkbox" id="timed-window-checkbox">
+                                <span>Timed window</span>
+                            </label>
+                            <label class="hosted-modal-toggle" for="drop-burn-checkbox">
+                                <input type="checkbox" id="drop-burn-checkbox">
+                                <span>Burn after one download</span>
+                            </label>
+                        </div>
+                        <div id="timed-window-inputs" style="display:none; margin-top:0.35rem;">
+                            <div
+                                style="display:flex; align-items:center; flex-wrap:wrap; gap:0.45rem; font-size:0.8rem; color:var(--text-secondary);">
+                                <span>From</span>
+                                <input type="time" id="timed-window-start" class="form-input" value="09:00"
+                                    style="width:105px; padding:0.25rem 0.5rem; font-size:0.8rem; background:var(--card-elevated);">
+                                <span>to</span>
+                                <input type="time" id="timed-window-end" class="form-input" value="13:00"
+                                    style="width:105px; padding:0.25rem 0.5rem; font-size:0.8rem; background:var(--card-elevated);">
+                                <span style="font-size:0.72rem; color:var(--text-muted); white-space:nowrap;">(max 4h window, server time)</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="drop-modal-btns">
+                        <button type="submit" id="drop-modal-upload" class="btn-pill btn-primary"
+                            style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 0.5rem;">
+                            <i class="fa-solid fa-link"></i> Create link
+                        </button>
+                    </div>
+            </form>
+
+            <div id="drop-modal-progress" class="hosted-progress-view" style="display:none;">
+                <div class="hosted-progress-card">
+                    <div class="hosted-modal-eyebrow"><i class="fa-solid fa-lock"></i> Encrypting and uploading</div>
+                    <div class="hosted-progress-ring-wrap">
+                        <svg viewBox="0 0 36 36" class="hosted-progress-ring-svg" aria-hidden="true">
+                            <path class="ring-bg"
+                                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                fill="none" stroke-width="2"></path>
+                            <path id="portal-progress-ring"
+                                d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                fill="none" stroke="var(--accent-emerald)" stroke-width="2" stroke-dasharray="0, 100">
+                            </path>
+                        </svg>
+                        <div id="drop-progress-pct-display" class="hosted-progress-pct">0%</div>
+                    </div>
+                    <div id="drop-progress-filename-display" class="drop-modal-file hosted-progress-file"
+                        style="margin-bottom: 0;">Waiting for file...</div>
+                </div>
+            </div>
+
+            <div id="drop-modal-result" class="hosted-result-view" style="display:none;">
+                <div class="hosted-progress-card">
+                    <h3 class="drop-modal-title hosted-result-title">Your hosted link is ready</h3>
+                    <p class="drop-modal-desc hosted-result-desc">Encrypted before upload. The full URL contains the decryption key.</p>
+                    <div class="hosted-result-summary">
+                        <div class="hosted-result-file-copy">
+                            <strong id="hosted-result-filename">Your file</strong>
+                            <span id="hosted-result-size"></span>
+                        </div>
+                    </div>
+                    <label class="form-label hosted-result-link-label" for="drop-result-url">Share link</label>
+                    <div class="hosted-result-box">
+                        <div class="drop-result-box">
+                            <input type="text" id="drop-result-url" class="form-input drop-result-url" readonly>
+                        </div>
+                    </div>
+                    <div class="hosted-result-details">
+                        <span>Expires in <strong id="hosted-result-expiry">…</strong></span>
+                        <span>Anyone with the full link can open the file.</span>
+                    </div>
+                    <div class="drop-modal-btns hosted-result-actions">
+                        <button type="button" id="copy-drop-btn" class="btn-pill btn-white btn-sm">Copy link</button>
+                        <button type="button" id="hosted-wait-btn" class="btn-pill btn-ghost btn-sm">Close</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="inactivity-modal" class="drop-modal-overlay"
+        style="display:none; z-index: 10001; backdrop-filter: blur(24px); background: var(--inactivity-overlay-bg);">
+        <div class="drop-modal"
+            style="max-width: 420px; border: 2px solid var(--inactivity-border); background: var(--inactivity-bg); padding: 3rem; box-shadow: var(--inactivity-shadow); border-radius: 24px; position: relative; overflow: hidden; text-align: center;">
+            <div
+                style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: var(--inactivity-grad); pointer-events: none;">
+            </div>
+            <div
+                style="position: absolute; top: -50px; left: -50px; width: 150px; height: 150px; background: var(--inactivity-glow); filter: blur(80px); opacity: 0.12;">
+            </div>
+
+            <div style="position: relative; width: 80px; height: 80px; margin: 0 auto 1.5rem;">
+                <svg viewBox="0 0 36 36" style="width: 100%; height: 100%; transform: rotate(-90deg);">
+                    <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none"
+                        stroke="var(--inactivity-stroke-bg)" stroke-width="2" />
+                    <path id="inactivity-svg-ring"
+                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none"
+                        stroke="var(--inactivity-stroke)" stroke-width="2" stroke-dasharray="100, 100"
+                        style="transition: stroke-dasharray 1s linear;" />
+                </svg>
+                <div id="inactivity-countdown-text"
+                    style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 1.5rem; font-weight: 900; color: var(--inactivity-text);">
+                    30</div>
+            </div>
+
+            <h2 class="drop-modal-title"
+                style="margin-bottom: 0.75rem; color: var(--inactivity-text); font-size: 1.8rem; letter-spacing: -0.02em;">
+                Inactivity Detected</h2>
+            <div class="drop-modal-desc"
+                style="margin-bottom: 2rem; color: var(--inactivity-desc); line-height: 1.6; font-size: 1.05rem;">
+                This workspace will be destroyed to maintain your privacy.
+            </div>
+            <button id="inactivity-confirm-btn" class="btn-pill btn-primary"
+                style="width: 100%; height: 60px; font-size: 1.1rem; letter-spacing: 0.05em; font-weight: 800; text-transform: uppercase;">I'M
+                STILL HERE</button>
+        </div>
+    </div>
+
+    <div id="secret-prompt-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem;">
+            <button class="top-close-btn" id="prompt-secret-close" title="Close" aria-label="Close workspace secret dialog"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <h2 class="drop-modal-title" style="margin-bottom: 0.5rem;">Workspace Secret</h2>
+            <div class="drop-modal-desc" style="margin-bottom: 2rem; color: var(--text-muted);">This workspace is
+                protected. Enter the secret word to join.</div>
+            <input type="password" id="prompt-secret-input" class="form-input text-center" placeholder="Secret Word"
+                autocomplete="off">
+            <div class="drop-modal-btns" style="margin-top: 1.5rem;">
+                <button id="prompt-secret-cancel" class="btn-pill btn-ghost">Cancel</button>
+                <button id="prompt-secret-submit" class="btn-pill btn-primary">Join</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="settings-modal" class="drop-modal-overlay" style="display:none;">
+        <div class="drop-modal" style="padding: 2.5rem;">
+            <button class="top-close-btn" id="settings-close" title="Close" aria-label="Close settings"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            <h2 class="drop-modal-title" style="margin-bottom: 0.5rem;">Settings</h2>
+            <div class="drop-modal-desc" style="margin-bottom: 2rem; color: var(--text-muted);">Changes apply in this browser.</div>
+
+            <div class="settings-list">
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Stealth Mode</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">Remove EXIF/GPS metadata from images before sending.</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-stealth-mode">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Procedural Audio</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">Play a short sound when a peer joins or a transfer finishes.</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-audio">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Detailed Timer</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">ON shows total
+                            rolling minutes (e.g. "90 min"). OFF shows largest unit only (e.g. "1 hr").</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-detailed-timer">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item">
+                    <div class="settings-info">
+                        <div class="settings-label">Direct-to-Disk Saving</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.75rem;">Stream to a chosen location when supported; otherwise stage in browser storage before download.</div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="settings-direct-disk">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+
+                <div class="settings-item"
+                    style="flex-direction: column; align-items: flex-start; gap: 0.5rem; padding: 1rem 1.25rem;">
+                    <div class="settings-info">
+                        <div class="settings-label" style="font-size: 0.9rem;">Display Name</div>
+                        <div class="settings-hint" style="color: var(--text-muted); font-size: 0.7rem;">Shown to other people in the room. Restricted names need a key.</div>
+                    </div>
+                    <div class="settings-name-row">
+                        <input type="text" id="settings-user-name" class="form-input"
+                            style="flex: 1; max-width: none; height: 32px; font-size: 0.85rem;"
+                            placeholder="Enter name...">
+                        <button id="settings-confirm-name" class="btn-pill btn-ghost"
+                            style="white-space: nowrap; font-size: 0.7rem; height: 32px; padding: 0 0.75rem; border-color: var(--card-border);">CLAIM</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="drop-modal-btns" style="margin-top: 1.5rem;">
+                <button id="settings-save" class="btn-pill btn-primary w-full">Save</button>
+            </div>
+        </div>
+    </div>
+
+
+
+    <script src="shared.js?v=3"></script>
+    <script src="activity-tracker.js?v=4" defer></script>
+    <script src="hosted-drop.js?v=4" defer></script>
+    <script src="app.js?v=9" defer></script>
+    <script src="webrtc.js?v=5" defer></script>
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+        }
+    </script>
+
+    <div id="destruction-request-modal" class="drop-modal-overlay ui-modal--destruction" style="display:none;">
+        <div class="drop-modal destruction-dialog">
+            <h2 class="drop-modal-title destruction-dialog-title">Workspace
+                Termination</h2>
+            <div class="drop-modal-desc destruction-dialog-desc">
+                <span id="destruction-requester-name" class="destruction-requester-name">A
+                    participant</span> wants to destroy this room. Accepted: <strong id="destruction-request-countdown"
+                    class="destruction-countdown">0/0</strong>.
+            </div>
+            <div id="destruction-vote-lists" class="destruction-vote-lists">
+                <div class="destruction-vote-card">
+                    <div class="destruction-vote-heading destruction-vote-heading--accepted">
+                        Accepted</div>
+                    <div id="destruction-accepted-list" class="destruction-vote-list"></div>
+                </div>
+                <div class="destruction-vote-card">
+                    <div class="destruction-vote-heading">
+                        Still waiting</div>
+                    <div id="destruction-pending-list" class="destruction-vote-list destruction-vote-list--waiting"></div>
+                </div>
+            </div>
+            <div class="ui-modal-actions destruction-dialog-actions">
+                <button id="destruction-reject-btn" class="btn-pill btn-ghost">REJECT</button>
+                <button id="destruction-accept-btn" class="btn-pill btn-danger">ACCEPT</button>
+            </div>
+        </div>
+    </div>
+    <div id="panic-confirm-modal" class="drop-modal-overlay ui-modal--panic" style="display:none;">
+        <div class="drop-modal panic-dialog">
+            <h2 class="drop-modal-title panic-dialog-title">Panic Mode</h2>
+            <div class="drop-modal-desc panic-dialog-desc">
+                This will instantly destroy ALL active sessions, rooms, and hosted links. This cannot be undone.
+            </div>
+            <div class="ui-modal-actions">
+                <button id="panic-cancel-btn" class="btn-pill btn-ghost">Cancel</button>
+                <button id="panic-execute-btn" class="btn-pill btn-danger">DESTROY
+                    ALL</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="feedback-modal" class="drop-modal-overlay ui-modal--feedback" style="display:none;">
+        <div class="drop-modal feedback-dialog">
+            <button class="top-close-btn" id="feedback-modal-close" title="Close" aria-label="Close feedback dialog"><i
+                    class="fa-solid fa-xmark"></i></button>
+            <div class="feedback-dialog-heading">
+                <div class="feedback-dialog-icon">
+                    <i class="fa-solid fa-paper-plane"></i>
+                </div>
+                <h3 class="drop-modal-title">Feedback &amp; Reports</h3>
+            </div>
+            <div class="drop-modal-desc feedback-dialog-desc">
+                Submit a bug report or suggest a feature.
+            </div>
+
+            <div class="feedback-field">
+                <span class="form-label">Type</span>
+                <select id="feedback-type" class="form-input feedback-input">
+                    <option value="bug">Report a Bug</option>
+                    <option value="feature">Suggest a Feature</option>
+                    <option value="other">General Feedback</option>
+                </select>
+            </div>
+
+            <div class="feedback-field">
+                <span class="form-label">Message / Details</span>
+                <textarea id="feedback-message" class="form-input" rows="4"
+                    placeholder="Describe the issue or idea in detail..."></textarea>
+            </div>
+
+
+
+
+            <div class="ui-modal-actions">
+                <button id="feedback-cancel-btn" class="btn-pill btn-ghost">Cancel</button>
+                <button id="feedback-submit-btn" class="btn-pill btn-primary">Send Feedback</button>
+            </div>
+        </div>
+    </div>
+
+
+    <div id="security-warning-modal" class="drop-modal-overlay ui-modal--security-warning" style="display:none;">
+        <div class="drop-modal security-warning-dialog">
+            <div class="security-warning-icon">
+                <i class="fa-solid fa-shield-virus"></i>
+            </div>
+            <h3 class="drop-modal-title security-warning-title">⚠️ Heads up</h3>
+            <p class="security-warning-copy">
+                This file triggered a security warning.<br>
+                It may contain malicious content — but this scanner isn't 100% accurate.<br>
+                <strong>Proceed with caution.</strong>
+            </p>
+            <div class="ui-modal-actions">
+                <button id="security-cancel-btn" class="btn-pill btn-ghost">Cancel</button>
+                <button id="security-proceed-btn" class="btn-pill btn-danger">Download Anyway</button>
+            </div>
+        </div>
+    </div>
+    <div id="streak-pet-modal" class="drop-modal-overlay ui-modal--streak-pet" style="display:none;">
+        <div id="streak-pet-modal-body" class="drop-modal streak-pet-dialog">
+        </div>
+    </div>
+
+    <div id="command-palette-modal" class="drop-modal-overlay ui-modal--command-palette" style="display:none;">
+        <div class="drop-modal command-palette-card">
+            <div class="command-palette-search">
+                <i class="fa-solid fa-magnifying-glass command-palette-search-icon"></i>
+                <input type="text" id="command-palette-input" placeholder="Search actions, shortcuts, and tools..."
+                    autocomplete="off">
+                <span class="command-palette-escape">ESC</span>
+            </div>
+
+            <div id="command-palette-results">
+            </div>
+
+            <div id="command-palette-form-container">
+                <label id="command-palette-form-label"></label>
+                <div class="command-palette-form-row">
+                    <input type="text" id="command-palette-form-input">
+                    <button id="command-palette-form-submit" class="btn-pill">Execute</button>
+                </div>
+            </div>
+
+            <div class="command-palette-footer">
+                <span class="command-palette-footer-hint">Use <strong>&uarr;&darr;</strong> to navigate, <strong>Enter</strong> to select</span>
+            </div>
+        </div>
+    </div>
+
+
+
+
+
+
+    <div id="nearby-request-modal" class="drop-modal-overlay ui-modal--nearby" style="display:none;">
+        <div class="drop-modal incoming-request-dialog">
+            <div class="incoming-request-icon">
+                <i class="fa-solid fa-wifi"></i>
+            </div>
+            <h3 class="drop-modal-title incoming-request-title">Incoming P2P Request</h3>
+            <p class="incoming-request-copy">
+                <strong id="nearby-sender-name">Device</strong> wants to send you
+                <strong id="nearby-file-count">1 file</strong> via a direct connection.
+            </p>
+            <div id="nearby-request-file-list" class="incoming-request-file-list">
+            </div>
+            <div class="ui-modal-actions">
+                <button id="nearby-reject-btn" class="btn-pill btn-ghost">Decline</button>
+                <button id="nearby-accept-btn" class="btn-pill btn-primary">Accept</button>
+            </div>
+        </div>
+    </div>
+
+
+    <div id="nearby-hosted-request-modal" class="drop-modal-overlay ui-modal--nearby-hosted" style="display:none;">
+        <div class="drop-modal incoming-request-dialog">
+            <div class="incoming-request-icon">
+                <i class="fa-solid fa-cloud-arrow-down"></i>
+            </div>
+            <h3 class="drop-modal-title incoming-request-title">Incoming Hosted Link</h3>
+            <p class="incoming-request-copy">
+                <strong id="nearby-hosted-sender-name">Device</strong> sent you a file
+                link.
+            </p>
+            <div class="incoming-request-file">
+                <div id="nearby-hosted-filename" class="incoming-request-filename">file.zip
+                </div>
+                <div id="nearby-hosted-filesize" class="incoming-request-filesize">0 MB</div>
+            </div>
+            <div class="ui-modal-actions">
+                <button id="nearby-hosted-reject-btn" class="btn-pill btn-ghost">Decline</button>
+                <button id="nearby-hosted-accept-btn" class="btn-pill btn-primary">Accept &amp;
+                    Open</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="direct-stream-modal" class="drop-modal-overlay ui-modal--direct-stream" style="display:none;">
+        <div class="drop-modal incoming-request-dialog">
+            <div class="incoming-request-icon">
+                <i class="fa-solid fa-hard-drive"></i>
+            </div>
+            <h3 class="drop-modal-title incoming-request-title">Direct-to-Disk Stream</h3>
+            <p class="incoming-request-copy">
+                <strong id="direct-stream-filename">file.bin</strong> (<span
+                    id="direct-stream-filesize" class="incoming-request-filesize">0 MB</span>) is ready to transfer.
+                <br>Select a save location. Large files must use a storage destination rather than RAM.
+            </p>
+            <div class="ui-modal-actions">
+                <button id="direct-stream-memory-btn" class="btn-pill btn-ghost">Save in RAM</button>
+                <button id="direct-stream-pick-btn" class="btn-pill btn-primary">Pick Save
+                    Location</button>
+            </div>
+        </div>
+    </div>
+
+    <input type="file" id="nearby-file-picker" multiple style="display: none;">
+
+    <div id="lofi-radio-player" class="lofi-radio-player">
+        <div class="lofi-deck-wrapper">
+            <div class="lofi-vinyl" id="lofi-vinyl-disc" title="Click to switch Pink/Blue vibe">
+                <div class="lofi-vinyl-center"></div>
+            </div>
+            <div class="lofi-tonearm" id="lofi-tonearm">
+                <div class="lofi-tonearm-base"></div>
+                <div class="lofi-tonearm-arm"></div>
+                <div class="lofi-tonearm-head"></div>
+            </div>
+        </div>
+        <div class="lofi-info">
+            <div class="lofi-title">
+                <div class="lofi-ticker-wrapper">
+                    <span id="lofi-track-title" class="lofi-ticker-text">Midnight Study</span>
+                </div>
+                <div class="lofi-eq-container">
+                    <div class="lofi-eq-bar"></div>
+                    <div class="lofi-eq-bar"></div>
+                    <div class="lofi-eq-bar"></div>
+                    <div class="lofi-eq-bar"></div>
+                </div>
+            </div>
+            <div class="lofi-ticker-wrapper">
+                <div class="lofi-subtitle lofi-ticker-text" id="lofi-track-sub">Track 01 · Rhodes & Chill</div>
+            </div>
+        </div>
+        <div class="lofi-controls">
+            <button class="lofi-btn" id="lofi-mood-btn" title="Toggle Pink/Blue Mood (Easter Egg)" aria-label="Toggle Lo-Fi color mood"><i
+                    class="fa-solid fa-wand-magic-sparkles"></i></button>
+            <button class="lofi-btn" id="lofi-expand-btn" title="Ambience sliders" aria-label="Show ambience controls"><i
+                    class="fa-solid fa-sliders"></i></button>
+            <button class="lofi-btn lofi-play-btn" id="lofi-play-btn" title="Play / Pause" aria-label="Play or pause music"><i
+                    class="fa-solid fa-play"></i></button>
+            <button class="lofi-btn" id="lofi-next-btn" title="Next track" aria-label="Play next track"><i
+                    class="fa-solid fa-forward-step"></i></button>
+            <button class="lofi-btn" id="lofi-close-btn" title="Close" aria-label="Close Lo-Fi player"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="lofi-expand" id="lofi-expand-panel">
+            <div class="lofi-ambience">
+                <div class="lofi-slider-row">
+                    <span style="width:52px;">Volume</span>
+                    <input type="range" id="lofi-vol" min="0" max="1" step="0.01" value="0.55">
+                </div>
+                <div class="lofi-slider-row">
+                    <span style="width:52px;">Vinyl</span>
+                    <input type="range" id="lofi-vinyl-lvl" min="0" max="1" step="0.01" value="0.18">
+                </div>
+                <div class="lofi-slider-row">
+                    <span style="width:52px;">Rain</span>
+                    <input type="range" id="lofi-rain-lvl" min="0" max="1" step="0.01" value="0.22">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <button id="lofi-launcher-btn" class="lofi-launcher-btn" title="Open Lo-Fi Radio" aria-label="Open Lo-Fi Radio">
+        <i class="fa-solid fa-compact-disc"></i>
+        <span>Lo-Fi Beats</span>
+    </button>
+
+</body>
+
+</html>
