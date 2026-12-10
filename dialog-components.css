@@ -233,7 +233,7 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding: 0.9rem 1.1rem;
+    padding: 0.72rem 1rem;
     border-bottom: 1px solid var(--surface-divider);
 }
 
@@ -310,7 +310,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.8rem 1.5rem;
+    padding: 0.65rem 1.5rem;
     border-top: 1px solid var(--surface-divider);
     background: var(--surface-footer);
 }
@@ -338,25 +338,74 @@
 
 .incoming-request-dialog {
     max-width: 440px;
-    padding: 2.25rem;
-    text-align: center;
+    padding: 1.75rem;
+    text-align: left;
 }
 
 .incoming-request-icon {
     width: 60px;
     height: 60px;
     font-size: 1.6rem;
+    margin: 0 0 1rem;
 }
 
 .incoming-request-title {
-    margin-bottom: 0.5rem;
+    margin: 0 0 0.35rem;
+    font-size: 1.25rem;
+    line-height: 1.3;
 }
 
-.incoming-request-copy {
-    margin-bottom: 1.25rem;
+.ui-modal--direct-stream .direct-stream-file {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin: 1rem 0 1.25rem;
+    padding: 1rem;
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    background: var(--card-elevated);
+}
+
+.ui-modal--direct-stream .direct-stream-file .incoming-request-filesize {
+    margin: 0;
+    padding: 0.2rem 0.55rem;
+    border: 1px solid var(--surface-tint-border);
+    border-radius: 999px;
+    background: var(--surface-tint);
+}
+
+.ui-modal--direct-stream .incoming-request-copy {
+    margin: 0.25rem 0 0;
     color: var(--text-secondary);
     font-size: 0.9rem;
     line-height: 1.5;
+}
+
+.ui-modal--direct-stream .direct-stream-memory-note {
+    margin: 0.75rem 0 0;
+    padding: 0.75rem;
+    border: 1px solid var(--surface-tint-border);
+    border-radius: 10px;
+    background: var(--surface-tint);
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    line-height: 1.45;
+}
+
+.direct-stream-memory-note[hidden] {
+    display: none;
+}
+
+.ui-modal--direct-stream .ui-modal-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+}
+
+.ui-modal--direct-stream #direct-stream-memory-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
 }
 
 .incoming-request-copy strong {

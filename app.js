@@ -423,7 +423,7 @@ function renderNearbyList(peers) {
                     </div>
                     <div style="min-width:0;">
                         <div style="font-weight:700; font-size:0.88rem; color:var(--text-pure); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name || 'Device')}</div>
-                        <div style="font-size:0.72rem; color:var(--text-muted);">Same Wi-Fi • Ready to receive</div>
+                        <div style="font-size:0.72rem; color:var(--text-muted);">Nearby • Direct link starts after acceptance</div>
                     </div>
                 </div>
             </div>
@@ -577,12 +577,13 @@ function initNearbyDiscoveryClient() {
                 attempts++;
                 const peerArray = (typeof peers !== 'undefined') ? Object.values(peers) : [];
                 const sendFn = (typeof handleFiles === 'function') ? handleFiles : (typeof window !== 'undefined' ? window.handleFiles : null);
-                if (peerArray.length > 0 && typeof sendFn === 'function') {
+                const hasOpenDataChannel = peerArray.some(peer => peer?.dc?.readyState === 'open');
+                if (hasOpenDataChannel && typeof sendFn === 'function') {
                     sendFn(filesToSend);
                 } else if (attempts < 60) {
                     setTimeout(checkAndSend, 500);
                 } else {
-                    showToast('Connection Timeout', 'Nearby device did not connect in time.', 'warning');
+                    showToast('Connection Timeout', 'A direct connection to the nearby device could not be established. Check both devices are online and try again.', 'warning');
                 }
             };
             setTimeout(checkAndSend, 500);
@@ -1251,6 +1252,8 @@ function syncHostedLiveUploadModal({ reveal = false, token = null } = {}) {
     const rawPct = Math.max(0, Math.min(100, Number(activeUpload.pct) || 0));
     const roundedPct = rawPct > 0 && rawPct < 1 ? 1 : Math.round(rawPct);
     const phaseLabelMap = {
+        preparing: 'Preparing file...',
+        encrypting: 'Encrypting file...',
         resuming: 'Resuming upload...',
         uploading: 'Uploading securely...',
         finalizing: 'Finalizing hosted link...'
@@ -1265,7 +1268,7 @@ function syncHostedLiveUploadModal({ reveal = false, token = null } = {}) {
     if (form) form.style.display = 'none';
     if (result) result.style.display = 'none';
     if (progress) progress.style.display = 'block';
-    if (progressLabel) progressLabel.textContent = phaseLabelMap[activeUpload.phase] || 'Uploading securely...';
+    if (progressLabel) progressLabel.textContent = activeUpload.phaseDetail || phaseLabelMap[activeUpload.phase] || 'Uploading securely...';
     if (pctDisplay) pctDisplay.textContent = `${roundedPct}%`;
     if (ring) ring.setAttribute('stroke-dasharray', `${roundedPct}, 100`);
     if (progressBarFill) progressBarFill.style.width = `${roundedPct}%`;
@@ -1461,12 +1464,6 @@ async function startHostedUpload(files) {
     localStorage.removeItem('emit-active-hosted-url');
     localStorage.setItem('emit-active-hosted-filenames', JSON.stringify(initialNames));
 
-    if (window.cacheHostedFile && files[0]) {
-        window.cacheHostedFile(token, files[0]).catch((error) => {
-            console.warn('Early hosted cache failed', error);
-        });
-    }
-
     if (typeof ActivityTracker !== 'undefined') {
         ActivityTracker.addHostedLink(token, {
             name: initialLabel,
@@ -1497,7 +1494,7 @@ async function startHostedUpload(files) {
         const prepared = await buildHostedUploadFile(files);
         localStorage.setItem('emit-active-hosted-filenames', JSON.stringify(prepared.persistedNames));
         if (window.cacheHostedFile && prepared.uploadFile) {
-            await window.cacheHostedFile(token, prepared.uploadFile).catch((error) => {
+            window.cacheHostedFile(token, prepared.uploadFile).catch((error) => {
                 console.warn('Hosted cache failed', error);
             });
         }
@@ -1532,14 +1529,17 @@ async function startHostedUpload(files) {
                 });
                 syncHostedLiveUploadModal({ token });
 
-                const fileResult = await window.hostedDrop(file, (phase, pct) => {
+                const fileResult = await window.hostedDrop(file, (phase, pct, details) => {
                     fileProgresses[i] = pct;
                     const totalUploadedPct = fileProgresses.reduce((s, p) => s + p, 0) / fileCount;
                     setActiveHostedUploadState({
                         token,
                         fileName: `[${i + 1}/${fileCount}] ${file.name}`,
                         pct: totalUploadedPct,
-                        phase: 'uploading'
+                        phase,
+                        phaseDetail: phase === 'encrypting'
+                            ? `Encrypting chunk ${details.currentChunk} of ${details.totalChunks}...`
+                            : null
                     });
                     syncHostedLiveUploadModal({ token });
                     if (typeof ActivityTracker !== 'undefined') {
@@ -1585,18 +1585,15 @@ async function startHostedUpload(files) {
                 ...dropOptions
             });
         } else {
-            if (window.cacheHostedFile) {
-                window.cacheHostedFile(token, prepared.uploadFile).catch((error) => {
-                    console.warn('Hosted cache failed', error);
-                });
-            }
-
-            resultData = await window.hostedDrop(prepared.uploadFile, (phase, pct) => {
+            resultData = await window.hostedDrop(prepared.uploadFile, (phase, pct, details) => {
                 setActiveHostedUploadState({
                     token,
                     fileName: prepared.uploadFile.name,
                     pct,
-                    phase
+                    phase,
+                    phaseDetail: phase === 'encrypting'
+                        ? `Encrypting chunk ${details.currentChunk} of ${details.totalChunks}...`
+                        : null
                 });
                 syncHostedLiveUploadModal({ token });
             }, expiryMs, nickname, {
@@ -1646,6 +1643,11 @@ async function startHostedUpload(files) {
     } catch (error) {
         console.error('Hosted upload failed', error);
         setActiveHostedUploadState(null);
+        if (typeof ActivityTracker !== 'undefined') ActivityTracker.notifyUpdate();
+        if (error.name === 'AbortError') {
+            closeHostedModal({ reset: false, clearActiveState: true });
+            return;
+        }
         if (modal) modal.classList.remove('hosted-upload-passive');
         if (progressLabel) progressLabel.textContent = 'Upload interrupted. Resume it from Activity Tracker.';
         if (closeResultBtn) closeResultBtn.onclick = () => closeHostedModal({ reset: false, clearActiveState: false });
@@ -1803,27 +1805,6 @@ if (hostedModalCloseResultBtn) {
 
 if (ui.buttons.destroy) {
     ui.buttons.destroy.addEventListener('click', () => {
-        if (!hasConnectedPeers()) {
-            if (typeof performWipe === 'function' && typeof signalingId !== 'undefined' && typeof socket !== 'undefined') {
-                socket.emit('destroy-room', signalingId);
-                if (typeof animateVanishAndClear === 'function') {
-                    animateVanishAndClear(true).then(() => {
-                        if (typeof roomId !== 'undefined' && roomId && typeof ActivityTracker !== 'undefined') {
-                            ActivityTracker.handleRoomClose(roomId);
-                        } else {
-                            performWipe(true);
-                        }
-                    });
-                } else {
-                    if (typeof roomId !== 'undefined' && roomId && typeof ActivityTracker !== 'undefined') {
-                        ActivityTracker.handleRoomClose(roomId);
-                    } else {
-                        performWipe(true);
-                    }
-                }
-                return;
-            }
-        }
         if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'flex';
     });
 }
@@ -2181,6 +2162,7 @@ function preventDefaults(e) {
 
 function createTransferElement(fileId, name, size, isReceiving, dataBlob = null, nickname = '') {
     const container = document.getElementById('transfers-container');
+    if (!container || document.getElementById(`item-${fileId}`)) return;
     const sizeFormatted = typeof ActivityTracker !== 'undefined' ? ActivityTracker.formatBytes(size) : (size / (1024 * 1024)).toFixed(2) + ' MB';
 
     let iconClass = 'fa-file';
@@ -2228,6 +2210,7 @@ function createTransferElement(fileId, name, size, isReceiving, dataBlob = null,
             </div>
         </div>
         <div class="transfer-actions" style="display:flex; gap: 8px; align-items: center;">
+            <button class="btn-download" id="pause-btn-${safeFileId}" style="display:none;"><i class="fa-solid fa-pause"></i> Pause</button>
             <button class="btn-download" id="resume-btn-${safeFileId}" style="display:none;"><i class="fa-solid fa-rotate-right"></i> Resume</button>
             <a class="btn-download" id="download-btn-${safeFileId}" style="display:none;"><i class="fa-solid fa-download"></i> Save</a>
             <button class="action-icon" id="cancel-transfer-${safeFileId}" title="Cancel"><i class="fa-solid fa-xmark"></i></button>
@@ -2289,6 +2272,10 @@ function updateTransferProgress(fileId, percent, statusText, speedStr, etaStr, c
 
     if (percent === 100 && item) {
         item.classList.add('completed');
+        const pauseBtn = document.getElementById(`pause-btn-${fileId}`);
+        const resumeBtn = document.getElementById(`resume-btn-${fileId}`);
+        if (pauseBtn) pauseBtn.style.display = 'none';
+        if (resumeBtn) resumeBtn.style.display = 'none';
         const fill = item.querySelector('.progress-bar-fill');
         if (fill) fill.style.background = 'var(--accent-emerald)';
         const cancelBtn = document.getElementById(`cancel-transfer-${fileId}`);
@@ -2814,18 +2801,17 @@ const destroyInstantBtn = document.getElementById('destroy-instant-btn');
 if (destroyInstantBtn) {
     destroyInstantBtn.addEventListener('click', () => {
         if (typeof socket === 'undefined' || typeof signalingId === 'undefined') return;
-
-        if (!hasConnectedPeers()) {
-            socket.emit('destroy-room', signalingId);
-            if (typeof roomId !== 'undefined' && roomId && typeof ActivityTracker !== 'undefined') {
-                ActivityTracker.handleRoomClose(roomId);
-            } else if (typeof performWipe === 'function') {
-                performWipe(true);
+        socket.emit('peer-destroy-request', signalingId, (result) => {
+            if (!result?.ok) {
+                showToast('Request Failed', result?.error || 'The workspace did not accept the destruction request.', 'error');
+                return;
             }
-        } else {
-            socket.emit('peer-destroy-request', signalingId);
-            showToast('Request Sent', 'Waiting for peer to agree to instant destruction...', 'info');
-        }
+            if (result.destroyed) {
+                showToast('Workspace Wiped', 'Workspace destroyed successfully.', 'success');
+            } else {
+                showToast('Request Sent', 'Waiting for peers to agree to workspace destruction...', 'info');
+            }
+        });
         ui.panels.destroyModal.style.display = 'none';
     });
 }
@@ -3213,9 +3199,21 @@ window.renderTabsUI = function () {
         tab.setAttribute('aria-keyshortcuts', isHome ? 'ArrowLeft ArrowRight Home End' : 'ArrowLeft ArrowRight Home End Delete');
         tab.title = state.name;
 
-        const icon = document.createElement('i');
-        icon.className = `fa-solid ${isHome ? 'fa-house' : 'fa-network-wired'}`;
+        const svgNamespace = 'http://www.w3.org/2000/svg';
+        const icon = document.createElementNS(svgNamespace, 'svg');
+        icon.classList.add('emit-tab-icon');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('fill', 'none');
+        icon.setAttribute('stroke', 'currentColor');
+        icon.setAttribute('stroke-width', '1.8');
+        icon.setAttribute('stroke-linecap', 'round');
+        icon.setAttribute('stroke-linejoin', 'round');
         icon.setAttribute('aria-hidden', 'true');
+        const iconPath = document.createElementNS(svgNamespace, 'path');
+        iconPath.setAttribute('d', isHome
+            ? 'm3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7'
+            : 'M12 3v6M5 21v-6h14v6M5 15h14');
+        icon.appendChild(iconPath);
         const label = document.createElement('span');
         label.textContent = state.name;
         tab.append(icon, label);
@@ -3224,8 +3222,17 @@ window.renderTabsUI = function () {
             const close = document.createElement('span');
             close.className = 'emit-tab-close';
             close.setAttribute('aria-hidden', 'true');
-            const closeIcon = document.createElement('i');
-            closeIcon.className = 'fa-solid fa-xmark';
+            const closeIcon = document.createElementNS(svgNamespace, 'svg');
+            closeIcon.setAttribute('class', 'emit-tab-close-icon');
+            closeIcon.setAttribute('viewBox', '0 0 24 24');
+            closeIcon.setAttribute('fill', 'none');
+            closeIcon.setAttribute('stroke', 'currentColor');
+            closeIcon.setAttribute('stroke-width', '2');
+            closeIcon.setAttribute('stroke-linecap', 'round');
+            closeIcon.setAttribute('aria-hidden', 'true');
+            const closePath = document.createElementNS(svgNamespace, 'path');
+            closePath.setAttribute('d', 'm6 6 12 12M18 6 6 18');
+            closeIcon.appendChild(closePath);
             close.appendChild(closeIcon);
             tab.appendChild(close);
         }
@@ -3857,7 +3864,13 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (looksLikeHostedLink || lowerQuery.includes('drop.html')) {
             let fullUrl = query.trim();
             if (!fullUrl.startsWith('http://') && !fullUrl.startsWith('https://')) {
-                fullUrl = window.emitServerOrigin() + (fullUrl.startsWith('/') ? '' : '/') + fullUrl;
+                if (/^\/h\/[a-zA-Z0-9_-]+/.test(fullUrl)) {
+                    fullUrl = window.emitServerOrigin() + fullUrl;
+                } else if (/^[a-zA-Z0-9_-]{10,}$/.test(fullUrl)) {
+                    fullUrl = window.emitServerOrigin() + '/h/' + fullUrl;
+                } else {
+                    fullUrl = window.emitServerOrigin() + (fullUrl.startsWith('/') ? '' : '/') + fullUrl;
+                }
             }
             cpFilteredCommands = [{
                 id: 'direct-open-hosted',

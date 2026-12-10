@@ -362,7 +362,7 @@ async function run() {
     const rejoinedPeerListResult = socketEvent(attacker, 'peer-list');
     attacker.emit('join-room', signalingId, false, { name: 'Peer' });
     await rejoinedPeerListResult;
-    const destructionRequestResult = socketEvent(attacker, 'destruction-requested');
+    const destructionRequestResult = socketEvent(owner, 'destruction-requested');
     attacker.emit('peer-destroy-request', signalingId);
     await destructionRequestResult;
     const roomDestroyedOnFirstVote = new Promise(resolve => {

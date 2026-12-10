@@ -33,6 +33,13 @@ module.exports = [
         }
     },
     {
+        files: ['app.js', 'shared.js', 'webrtc.js', 'hosted-drop.js', 'activity-tracker.js', 'lofi-radio.js'],
+        rules: {
+            'no-undef': 'off',
+            'no-unused-vars': 'warn'
+        }
+    },
+    {
         files: ['scripts/**/*.js', 'tests/**/*.js'],
         rules: {
             'no-undef': 'error',

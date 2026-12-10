@@ -1,11 +1,11 @@
-const CACHE_NAME = 'emithub-shell-v26';
+const CACHE_NAME = 'emithub-shell-v28';
 const APP_SHELL = [
     '/',
     '/index.html',
     '/drop.html',
     '/patch-notes.html',
     '/styles.css',
-    '/styles.css?v=21',
+    '/styles.css?v=24',
     '/dialog-components.css',
     '/dialog-components.css?v=1',
     '/app.js',
@@ -15,10 +15,10 @@ const APP_SHELL = [
     '/activity-tracker.js',
     '/lofi-radio.js',
     '/shared.js?v=3',
-    '/activity-tracker.js?v=4',
-    '/hosted-drop.js?v=4',
-    '/app.js?v=9',
-    '/webrtc.js?v=5',
+    '/activity-tracker.js?v=5',
+    '/hosted-drop.js?v=5',
+    '/app.js?v=13',
+    '/webrtc.js?v=7',
     '/vendor/qrcode.min.js',
     '/vendor/jszip.min.js',
     '/vendor/socket.io.min.js',

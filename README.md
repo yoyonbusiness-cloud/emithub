@@ -30,12 +30,12 @@ For an isolated LAN, set `EMIT_OFFLINE_LAN=1` before starting the server. This d
 
 ## Sharing options
 
-- **Rooms:** Create a room and share its code. The server coordinates the connection; file data normally travels between browsers over WebRTC. A configured TURN server may relay traffic when a direct connection is not possible.
+- **Rooms:** Create a room and share its code. The server coordinates the connection; file data normally travels between browsers over WebRTC. A configured TURN server may relay traffic when a direct connection is not possible. Active transfers can be paused and resumed, and interrupted transfers continue after the peer reconnects.
 - **Nearby:** Find and accept transfers from devices on the same local network.
-- **Hosted links:** Upload encrypted file data to the server and share a link. The server keeps it until its expiry and cleanup rules apply. Anyone with the link can access the download.
-- **Folders and resume:** Send folders and resume supported interrupted uploads from completed chunks.
+- **Hosted links:** Upload encrypted file data to the server and share a link. The server keeps it until its expiry and cleanup rules apply. Anyone with the link can access the download. Interrupted chunked downloads resume from saved chunks when the browser supports persistent storage; otherwise, smaller downloads restart from the beginning.
+- **Folders:** Send folders through rooms or hosted links.
 
-Large downloads can stream to disk in browsers that support the File System Access API.
+Partial transfers and staged files may be kept in browser storage. These local copies are not encrypted by Emit. Large room transfers can stream directly to disk in browsers that support the File System Access API.
 
 ## Server configuration
 

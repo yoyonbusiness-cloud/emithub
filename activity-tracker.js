@@ -715,6 +715,13 @@ const ActivityTracker = {
       const rawProgress = Math.min(100, Math.max(0, Number(link.progress) || 0));
       const progress = rawProgress > 0 && rawProgress < 1 ? 1 : Math.round(rawProgress);
       const isResuming = hostedLinkResuming[token];
+      const resumeState = !isReady && typeof window.loadHostedResumeState === 'function'
+        ? window.loadHostedResumeState(token)
+        : null;
+      const hasResumeData = Array.isArray(resumeState?.chunks)
+        && resumeState.chunks.length > 0
+        && !isResuming
+        && !window.getActiveHostedUploadState?.(token);
 
       const displayName = link.nickname || link.name || 'Secure Transfer';
       const safeToken = this.escapeHtml(token);
@@ -739,6 +746,9 @@ const ActivityTracker = {
               </div>
             </div>
             <div class="activity-item-actions">
+              ${hasResumeData ? `<button class="btn-item-action" data-activity-action="resume-hosted" data-activity-id="${safeToken}" title="Resume Upload" aria-label="Resume Upload">
+                <i class="fa-solid fa-play"></i>
+              </button>` : ''}
               <button class="btn-item-action danger" data-activity-action="delete-hosted" data-activity-id="${safeToken}" title="Delete Link">
                 <i class="fa-solid fa-trash-can"></i>
               </button>
@@ -788,6 +798,11 @@ const ActivityTracker = {
       const speedHistory = transfer.speedHistory || [];
       const displayName = transfer.nickname || transfer.name || 'Secure Transfer';
       const safeFileId = this.escapeHtml(fileId);
+      const transferControl = rawProgress < 100
+        ? `<button class="btn-item-action" data-activity-action="${isPaused ? 'resume-transfer' : 'pause-transfer'}" data-activity-id="${safeFileId}" title="${isPaused ? 'Resume Transfer' : 'Pause Transfer'}" aria-label="${isPaused ? 'Resume Transfer' : 'Pause Transfer'}">
+                <i class="fa-solid ${isPaused ? 'fa-play' : 'fa-pause'}"></i>
+              </button>`
+        : '';
 
       return `
         <div class="activity-item ${isPaused ? 'paused-transfer-activity' : ''}" id="activity-transfer-${safeFileId}">
@@ -803,6 +818,7 @@ const ActivityTracker = {
               </div>
             </div>
             <div class="activity-item-actions">
+              ${transferControl}
               <button class="btn-item-action danger" data-activity-action="cancel-transfer" data-activity-id="${safeFileId}" title="Cancel Transfer">
                 <i class="fa-solid fa-trash-can"></i>
               </button>
@@ -852,8 +868,22 @@ const ActivityTracker = {
           this.handleRoomAction(id);
         } else if (actionButton.dataset.activityAction === 'delete-hosted') {
           this.handleHostedAction(id);
+        } else if (actionButton.dataset.activityAction === 'resume-hosted') {
+          if (typeof window.resumeHostedUploadFromActivity === 'function') {
+            window.resumeHostedUploadFromActivity(id);
+          } else if (typeof window.showToast === 'function') {
+            window.showToast('Resume Unavailable', 'Hosted upload resume is not available on this page.', 'warning');
+          }
         } else if (actionButton.dataset.activityAction === 'cancel-transfer') {
           this.handleTransferAction(id);
+        } else if (actionButton.dataset.activityAction === 'pause-transfer'
+          || actionButton.dataset.activityAction === 'resume-transfer') {
+          const paused = actionButton.dataset.activityAction === 'pause-transfer';
+          if (!window.setP2PTransferPaused || !window.setP2PTransferPaused(id, paused)) {
+            if (typeof window.showToast === 'function') {
+              window.showToast('Transfer Unavailable', 'This transfer cannot be controlled right now.', 'warning');
+            }
+          }
         }
         return;
       }
@@ -892,26 +922,31 @@ const ActivityTracker = {
   },
   async handleHostedAction(token) {
     if (await window.uiShared.CustomDialog.confirm('Delete Link?', 'Remove this file from our servers immediately?')) {
-      this.handleHostedLinkClose(token);
+      await this.handleHostedLinkClose(token);
     }
   },
-  cancelHostedLinkOnServer(token) {
-    let ownerSecret = '';
+  async cancelHostedLinkOnServer(token) {
+    let secrets;
     try {
-      const secrets = JSON.parse(localStorage.getItem('emit-hosted-secrets') || '{}');
-      ownerSecret = secrets[token] || '';
-      if (ownerSecret) {
-        delete secrets[token];
-        localStorage.setItem('emit-hosted-secrets', JSON.stringify(secrets));
-      }
-    } catch (e) { }
-    if (typeof socket !== 'undefined' && socket.emit) {
-      socket.emit('cancel-drop', { token, ownerSecret });
+      secrets = JSON.parse(localStorage.getItem('emit-hosted-secrets') || '{}');
+    } catch (error) {
+      throw new Error('Stored hosted-link credentials could not be read.', { cause: error });
     }
+    const ownerSecret = secrets[token] || '';
     const fd = new FormData();
     fd.append('token', token);
     if (ownerSecret) fd.append('ownerSecret', ownerSecret);
-    fetch(window.emitServerUrl('/drop-cancel'), { method: 'POST', body: fd }).catch(() => { });
+    const response = await fetch(window.emitServerUrl('/drop-cancel'), { method: 'POST', body: fd });
+    if (!response.ok) {
+      throw new Error(`The server could not delete this link: ${await response.text()}`);
+    }
+    if (ownerSecret) {
+      const currentSecrets = JSON.parse(localStorage.getItem('emit-hosted-secrets') || '{}');
+      if (currentSecrets[token] === ownerSecret) {
+        delete currentSecrets[token];
+        localStorage.setItem('emit-hosted-secrets', JSON.stringify(currentSecrets));
+      }
+    }
   },
   animateHostedLinkRemoval(token) {
     const el = document.getElementById(`activity-hosted-${token}`);
@@ -981,10 +1016,20 @@ const ActivityTracker = {
     }
   },
 
-  handleHostedLinkClose(token) {
-    dismissedHostedLinks[token] = true;
+  async handleHostedLinkClose(token) {
+    window.cancelHostedUpload?.(token);
+    try {
+      await this.cancelHostedLinkOnServer(token);
+    } catch (error) {
+      console.error('Could not delete hosted link:', error);
+      if (typeof window.showToast === 'function') {
+        window.showToast('Delete Failed', error.message || 'The hosted link could not be deleted.', 'error');
+      }
+      return false;
+    }
 
-    if (localStorage.getItem('emit-active-hosted-token') === token) {
+    const isActiveHostedUpload = localStorage.getItem('emit-active-hosted-token') === token;
+    if (isActiveHostedUpload) {
       localStorage.removeItem('emit-active-hosted-token');
       localStorage.removeItem('emit-active-hosted-state');
       localStorage.removeItem('emit-active-hosted-url');
@@ -993,15 +1038,14 @@ const ActivityTracker = {
 
     if (typeof playProceduralSound === 'function') playProceduralSound('pop');
     this.animateHostedLinkRemoval(token);
-    this.cancelHostedLinkOnServer(token);
     this.removeHostedLink(token);
-    delete dismissedHostedLinks[token];
-
-    try {
-      const saved = JSON.parse(localStorage.getItem('emit-hosted-links') || '{}');
-      delete saved[token];
-      localStorage.setItem('emit-hosted-links', JSON.stringify(saved));
-    } catch (e) { }
+    if (typeof window.clearHostedResumeState === 'function') {
+      window.clearHostedResumeState(token);
+    }
+    if (isActiveHostedUpload && typeof window.handleHostedModalClose === 'function') {
+      window.handleHostedModalClose();
+    }
+    return true;
   },
 
   switchToRoom(targetRoomId) {

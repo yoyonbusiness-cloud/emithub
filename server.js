@@ -9,7 +9,8 @@ const multer = require('multer');
 
 const LEGACY_DROP_MAX_BYTES = 1024 * 1024 * 1024;
 const CHUNKED_DROP_MAX_BYTES = 50 * 1024 * 1024 * 1024;
-const HOSTED_CHUNK_SIZE_BYTES = 128 * 1024 * 1024;
+const HOSTED_CHUNK_SIZE_BYTES = 16 * 1024 * 1024;
+const LEGACY_HOSTED_CHUNK_SIZE_BYTES = 128 * 1024 * 1024;
 const MAX_HOSTED_EXPIRY_MS = 48 * 3600000;
 const ABANDONED_UPLOAD_TTL_MS = 30 * 60 * 1000;
 
@@ -126,7 +127,12 @@ function startServer(port = 3000) {
     }
 
     function sanitizeDisplayName(value) {
-        return sanitizeText(value, 32).replace(/[<>&]/g, '').slice(0, 32);
+        const sanitized = sanitizeText(value, 32).replace(/[<>&]/g, '').trim();
+        if (!sanitized) return '';
+        if (/(?:\bon[a-z]+\s*=|\bjavascript\s*:|(?:^|\s)(?:svg|script|img)\b)/i.test(sanitized)) {
+            return '';
+        }
+        return sanitized.slice(0, 32);
     }
 
     function escapeHtmlText(value) {
@@ -318,6 +324,13 @@ function startServer(port = 3000) {
         };
     }
 
+    function emitDestructionRequest(room, requesterId, requesterName, requesterPersistentId) {
+        for (const peer of getVisiblePeers(room)) {
+            if (peer.id === requesterId) continue;
+            io.to(peer.id).emit('destruction-requested', requesterName, requesterPersistentId);
+        }
+    }
+
     function createRateLimiter(windowMs, maxRequests) {
         const hits = new Map();
         return (req, res, next) => {
@@ -449,6 +462,43 @@ function startServer(port = 3000) {
     const ROOM_TIMEOUT_MS = 60 * 60 * 1000;
     const DISCONNECT_GRACE_MS = 60000;
     const INACTIVITY_IDLE_TRIGGER_MS = 2 * 60 * 1000;
+    const PASSPHRASE_ATTEMPT_LIMIT = 5;
+    const PASSPHRASE_LOCKOUT_MS = 15 * 60 * 1000;
+
+    function getPassphraseFailureState(room, socket, now = Date.now()) {
+        room.passphraseFailures = room.passphraseFailures || new Map();
+        const deviceKey = socket.persistentId || socket.handshake?.address || socket.id;
+        const record = room.passphraseFailures.get(deviceKey);
+        if (record && record.lockedUntil > now) {
+            return { record, locked: true, deviceKey };
+        }
+        if (record && record.windowResetAt <= now) {
+            room.passphraseFailures.delete(deviceKey);
+        }
+        return { record: null, locked: false, deviceKey };
+    }
+
+    function registerPassphraseFailure(room, socket) {
+        const now = Date.now();
+        room.passphraseFailures = room.passphraseFailures || new Map();
+        const deviceKey = socket.persistentId || socket.handshake?.address || socket.id;
+        const existing = room.passphraseFailures.get(deviceKey);
+        const record = existing && existing.windowResetAt > now
+            ? existing
+            : { count: 0, windowResetAt: now + PASSPHRASE_LOCKOUT_MS, lockedUntil: 0 };
+        record.count += 1;
+        if (record.count >= PASSPHRASE_ATTEMPT_LIMIT) {
+            record.lockedUntil = now + PASSPHRASE_LOCKOUT_MS;
+        }
+        room.passphraseFailures.set(deviceKey, record);
+        return {
+            locked: record.lockedUntil > now,
+            retryAfterSeconds: record.lockedUntil > now
+                ? Math.ceil((record.lockedUntil - now) / 1000)
+                : 0,
+            attemptsRemaining: Math.max(0, PASSPHRASE_ATTEMPT_LIMIT - record.count)
+        };
+    }
 
     function broadcastPublicRooms() {
         const publicList = [];
@@ -572,11 +622,12 @@ function startServer(port = 3000) {
         let token = req.body.token;
         if (token && !isSafeToken(token)) return res.status(400).json({ error: 'Invalid token' });
         let ownerSecret;
+        let existingSession = null;
         if (token) {
             if (dropMeta.has(token)) {
                 return res.status(409).json({ error: 'Drop token already finalized' });
             }
-            const existingSession = uploadSessions.get(token);
+            existingSession = uploadSessions.get(token);
             if (existingSession) {
                 if (nowExpired(existingSession)) {
                     return res.status(410).json({ error: 'Session expired' });
@@ -600,7 +651,10 @@ function startServer(port = 3000) {
             }
             ownerSecret = crypto.randomBytes(24).toString('hex');
         }
-        const chunkSize = HOSTED_CHUNK_SIZE_BYTES;
+        const requestedResumeChunkSize = safeParseInt(req.body.resumeChunkSize);
+        const legacyResumeLayout = requestedResumeChunkSize === LEGACY_HOSTED_CHUNK_SIZE_BYTES;
+        const chunkSize = existingSession?.chunkSize
+            || (legacyResumeLayout ? LEGACY_HOSTED_CHUNK_SIZE_BYTES : HOSTED_CHUNK_SIZE_BYTES);
         const chunkCount = Math.ceil(size / chunkSize);
 
         const basePath = path.join(DROPS_DIR, token);
@@ -675,7 +729,10 @@ function startServer(port = 3000) {
         }
     });
 
-    const chunkUpload = multer({ storage: chunkStorage, limits: { fileSize: HOSTED_CHUNK_SIZE_BYTES + 1024 * 1024 } });
+    const chunkUpload = multer({
+        storage: chunkStorage,
+        limits: { fileSize: LEGACY_HOSTED_CHUNK_SIZE_BYTES + 1024 * 1024 }
+    });
 
     function receiveChunk(req, res, next) {
         chunkUpload.single('chunk')(req, res, (error) => {
@@ -1325,7 +1382,24 @@ function startServer(port = 3000) {
             if (existingRoomEntry) {
                 if (existingRoomEntry.hash !== privateHash) {
                     if (!isCreator) {
-                        socket.emit('secret-mismatch');
+                        const passphraseState = getPassphraseFailureState(existingRoomEntry.room, socket);
+                        if (passphraseState.locked) {
+                            socket.emit('passcode-lockout', {
+                                retryAfterSeconds: Math.ceil((passphraseState.record.lockedUntil - Date.now()) / 1000)
+                            });
+                        } else {
+                            socket.persistentId = userData.persistentId || null;
+                            const failure = registerPassphraseFailure(existingRoomEntry.room, socket);
+                            if (failure.locked) {
+                                socket.emit('passcode-lockout', {
+                                    retryAfterSeconds: failure.retryAfterSeconds
+                                });
+                            } else {
+                                socket.emit('secret-mismatch', {
+                                    attemptsRemaining: failure.attemptsRemaining
+                                });
+                            }
+                        }
                     } else {
                         socket.emit('room-locked');
                     }
@@ -1591,16 +1665,31 @@ function startServer(port = 3000) {
             }
         });
 
-        socket.on('peer-destroy-request', (rawId) => {
+        socket.on('peer-destroy-request', (rawId, acknowledge) => {
             const privateHash = socket.privateHash;
-            if (!privateHash || hashId(rawId) !== privateHash) return;
+            const rejectRequest = (message) => {
+                if (typeof acknowledge === 'function') acknowledge({ ok: false, error: message });
+            };
+            if (!privateHash || typeof rawId !== 'string' || hashId(rawId) !== privateHash) {
+                rejectRequest('The workspace identity did not match this connection.');
+                return;
+            }
             const room = activeRooms.get(privateHash);
-            if (!room || !room.peers[socket.id] || room.peers[socket.id].isShadowTab) return;
+            if (!room || !room.peers[socket.id] || room.peers[socket.id].isShadowTab) {
+                rejectRequest('You are no longer an active workspace member.');
+                return;
+            }
             room.destructionVotes = new Set([socket.id]);
             room.destructionRequesterPersistentId = socket.persistentId;
             room.destructionRequesterName = socket.userName;
             const { requiredVotes, acceptedNames, pendingNames } = getDestroyVoteState(room);
-            io.to(privateHash).emit('destruction-requested', socket.userName, socket.persistentId);
+            if (requiredVotes === 1) {
+                destroyActiveRoom(privateHash);
+                io.emit('global-stats-updated', globalStats);
+                if (typeof acknowledge === 'function') acknowledge({ ok: true, destroyed: true });
+                return;
+            }
+            emitDestructionRequest(room, socket.id, socket.userName, socket.persistentId);
             io.to(privateHash).emit('destruction-vote-update', {
                 accepted: room.destructionVotes.size,
                 required: requiredVotes,
@@ -1608,6 +1697,7 @@ function startServer(port = 3000) {
                 acceptedNames,
                 pendingNames
             });
+            if (typeof acknowledge === 'function') acknowledge({ ok: true });
         });
 
         socket.on('reset-inactivity', () => {
@@ -1644,7 +1734,7 @@ function startServer(port = 3000) {
                 room.destructionRequesterPersistentId = persistentId;
                 room.destructionRequesterName = socket.userName;
                 const { requiredVotes, acceptedNames, pendingNames } = getDestroyVoteState(room);
-                io.to(privateHash).emit('destruction-requested', socket.userName, persistentId);
+                emitDestructionRequest(room, socket.id, socket.userName, persistentId);
                 io.to(privateHash).emit('destruction-vote-update', {
                     accepted: room.destructionVotes.size,
                     required: requiredVotes,

@@ -22,6 +22,8 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
   for (let i=0;i<50;i++){ if(out.includes('Server running')) break; await wait(100); }
   let browser;
   let peerContext;
+  let nearbySenderContext;
+  let nearbyReceiverContext;
   try {
     browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox'] });
     const page = await browser.newPage();
@@ -197,7 +199,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       tracker.panelRefs.activityContainer = container;
       tracker.setupEventListeners();
       tracker.handleTransferAction = fileId => { handledFileId = fileId; };
-      container.querySelector('button').click();
+      container.querySelector('[data-activity-action="cancel-transfer"]').click();
       tracker.handleTransferAction = originalHandler;
       tracker.panelRefs.activityContainer = originalActivityContainer;
       tracker.state.transfers = originalTransfers;
@@ -210,7 +212,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
         activityHasInjectedImage: !!container.querySelector('img'),
         activityHasUnexpectedAttributes: [...container.querySelectorAll('*')].some(element =>
           [...element.attributes].some(attribute => attribute.name.startsWith('onerror'))),
-        activityActionId: container.querySelector('button').dataset.activityId,
+        activityActionId: container.querySelector('[data-activity-action="cancel-transfer"]').dataset.activityId,
         activityHandlerReceivesOriginalId: handledFileId === value,
         executed: !!window.__activityXss
       };
@@ -382,6 +384,118 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
     if (!homeActionHighlightPass) process.exitCode = 1;
 
     await page.waitForFunction(() => window.socket && window.socket.connected, { timeout: 5000 });
+    const hostedDeleteFlow = await page.evaluate(async () => {
+      const tracker = window.ActivityTracker;
+      const originalLinks = tracker.state.hostedLinks;
+      const originalSavedLinks = localStorage.getItem('emit-hosted-links');
+      const originalSecrets = localStorage.getItem('emit-hosted-secrets');
+      const body = new FormData();
+      body.append('name', 'delete-smoke.txt');
+      body.append('size', '1');
+      body.append('expiry', '3600000');
+      const createResponse = await fetch('/upload-session', { method: 'POST', body });
+      if (!createResponse.ok) throw new Error('Could not create hosted delete test session.');
+      const session = await createResponse.json();
+      tracker.state.hostedLinks = {
+        ...originalLinks,
+        [session.token]: { name: 'delete-smoke.txt', size: 1, status: 'uploading' }
+      };
+      const secrets = JSON.parse(originalSecrets || '{}');
+      secrets[session.token] = 'incorrect-secret';
+      localStorage.setItem('emit-hosted-secrets', JSON.stringify(secrets));
+      const denied = await tracker.handleHostedLinkClose(session.token);
+      const deniedSecrets = JSON.parse(localStorage.getItem('emit-hosted-secrets') || '{}');
+      const deniedStatePreserved = !denied
+        && !!tracker.state.hostedLinks[session.token]
+        && deniedSecrets[session.token] === 'incorrect-secret';
+      deniedSecrets[session.token] = session.ownerSecret;
+      localStorage.setItem('emit-hosted-secrets', JSON.stringify(deniedSecrets));
+      const deleted = await tracker.handleHostedLinkClose(session.token);
+      const remainingSecrets = JSON.parse(localStorage.getItem('emit-hosted-secrets') || '{}');
+      const finalizeBody = new FormData();
+      finalizeBody.append('token', session.token);
+      const finalizeResponse = await fetch('/upload-finalize', { method: 'POST', body: finalizeBody });
+      tracker.state.hostedLinks = originalLinks;
+      if (originalSavedLinks === null) localStorage.removeItem('emit-hosted-links');
+      else localStorage.setItem('emit-hosted-links', originalSavedLinks);
+      if (originalSecrets === null) localStorage.removeItem('emit-hosted-secrets');
+      else localStorage.setItem('emit-hosted-secrets', originalSecrets);
+      tracker.notifyUpdate();
+      document.querySelectorAll('.toast').forEach(toast => toast.remove());
+      return {
+        deniedStatePreserved,
+        deleted,
+        secretRemoved: !remainingSecrets[session.token],
+        uploadSessionRemoved: finalizeResponse.status === 404
+      };
+    });
+    const hostedDeleteFlowPass = hostedDeleteFlow.deniedStatePreserved
+      && hostedDeleteFlow.deleted
+      && hostedDeleteFlow.secretRemoved
+      && hostedDeleteFlow.uploadSessionRemoved;
+    console.log(hostedDeleteFlowPass
+      ? 'PASS hosted-link deletion retains credentials on failure and confirms server cleanup'
+      : 'FAIL hosted-link deletion retains credentials on failure and confirms server cleanup');
+    if (!hostedDeleteFlowPass) {
+      console.error('Hosted delete diagnostics', hostedDeleteFlow);
+      process.exitCode = 1;
+    }
+    const hostedCancelFlow = await page.evaluate(async () => {
+      const originalEncrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+      const originalSend = XMLHttpRequest.prototype.send;
+      const testState = { encryptCalls: 0, chunkRequests: 0 };
+      window.__hostedCancelSmoke = testState;
+      crypto.subtle.encrypt = (...args) => {
+        testState.encryptCalls++;
+        return new Promise((resolve, reject) => {
+          setTimeout(() => originalEncrypt(...args).then(resolve, reject), 500);
+        });
+      };
+      const originalOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url, ...args) {
+        this.__hostedCancelSmokeChunk = String(url).includes('/upload-chunk');
+        return originalOpen.call(this, method, url, ...args);
+      };
+      XMLHttpRequest.prototype.send = function (...args) {
+        if (this.__hostedCancelSmokeChunk) testState.chunkRequests++;
+        return originalSend.apply(this, args);
+      };
+      try {
+        const file = new File([new Uint8Array(1024 * 1024)], 'cancel-smoke.bin');
+        const uploadPromise = window.hostedDrop(file, () => {})
+          .then(() => ({ name: 'UnexpectedSuccess' }))
+          .catch(error => ({ name: error.name }));
+        while (!testState.encryptCalls) await new Promise(resolve => setTimeout(resolve, 10));
+        const [token] = Object.entries(window.ActivityTracker.state.hostedLinks)
+          .find(([, link]) => link.name === 'cancel-smoke.bin');
+        const deleted = await window.ActivityTracker.handleHostedLinkClose(token);
+        const upload = await uploadPromise;
+        return {
+          deleted,
+          cancelled: upload.name === 'AbortError',
+          noChunkRequest: testState.chunkRequests === 0,
+          stopped: !window.isHostedUploadRunning(token),
+          rowRemoved: !window.ActivityTracker.state.hostedLinks[token]
+        };
+      } finally {
+        crypto.subtle.encrypt = originalEncrypt;
+        XMLHttpRequest.prototype.open = originalOpen;
+        XMLHttpRequest.prototype.send = originalSend;
+        delete window.__hostedCancelSmoke;
+      }
+    });
+    const hostedCancelFlowPass = hostedCancelFlow.deleted
+      && hostedCancelFlow.cancelled
+      && hostedCancelFlow.noChunkRequest
+      && hostedCancelFlow.stopped
+      && hostedCancelFlow.rowRemoved;
+    console.log(hostedCancelFlowPass
+      ? 'PASS deleting an active hosted link stops encryption before another chunk is sent'
+      : 'FAIL deleting an active hosted link stops encryption before another chunk is sent');
+    if (!hostedCancelFlowPass) {
+      console.error('Hosted cancellation diagnostics', hostedCancelFlow);
+      process.exitCode = 1;
+    }
     await page.evaluate(() => new Promise(resolve => {
       window.socket.once('nearby-peers-list', resolve);
       window.socket.emit('nearby-announce', {
@@ -530,6 +644,121 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       console.error('P2P diagnostics', { connectionStates, peerDiagnostics });
       throw err;
     }
+    const destructionRequestVisible = peerPage.evaluate(() => new Promise(resolve => {
+      const timeout = setTimeout(() => resolve(null), 10000);
+      window.socket.once('destruction-requested', requesterName => {
+        clearTimeout(timeout);
+        setTimeout(() => {
+          const modal = document.getElementById('destruction-request-modal');
+          resolve({
+            requesterName,
+            visible: !!modal && getComputedStyle(modal).display !== 'none'
+          });
+        }, 50);
+      });
+    }));
+    await page.evaluate(() => {
+      window.__destructionOriginalPeers = window.peers;
+      window.peers = {};
+      window.sendDestroyRequest();
+      window.peers = window.__destructionOriginalPeers;
+      delete window.__destructionOriginalPeers;
+    });
+    const destructionRequest = await destructionRequestVisible;
+    if (destructionRequest?.visible) {
+      await peerPage.click('#destruction-reject-btn');
+    }
+    const destructionRequestPass = !!destructionRequest?.visible
+      && typeof destructionRequest.requesterName === 'string';
+    console.log(destructionRequestPass
+      ? 'PASS destruction request reaches the other room participant'
+      : 'FAIL destruction request reaches the other room participant');
+    if (!destructionRequestPass) {
+      console.error('Destruction request diagnostics', destructionRequest);
+      process.exitCode = 1;
+    }
+    await Promise.all([page, peerPage].map(browserPage => browserPage.evaluate(() => {
+      localStorage.setItem('emit-direct-disk', 'false');
+    })));
+    const disabledDirectDiskTransfer = {
+      filename: 'direct-disk-disabled-no-popup.txt',
+      content: 'Direct-to-disk is disabled, so receiving this file must not ask for a save location.'
+    };
+    await page.evaluate(({ filename, content }) => {
+      window.handleFiles([new File([content], filename, { type: 'text/plain' })]);
+    }, disabledDirectDiskTransfer);
+    await peerPage.waitForFunction(filename => {
+      const button = [...document.querySelectorAll('#transfers-container a[id^="download-btn-"]')]
+        .find(item => item.download === filename);
+      return button?.closest('.transfer-item')?.classList.contains('completed');
+    }, { timeout: 15000 }, disabledDirectDiskTransfer.filename);
+    const disabledDirectDiskResult = await peerPage.evaluate(async filename => {
+      const button = [...document.querySelectorAll('#transfers-container a[id^="download-btn-"]')]
+        .find(item => item.download === filename);
+      const fileId = button?.id.replace(/^download-btn-/, '');
+      return {
+        fileId,
+        mode: button?.dataset.storageMode,
+        saveVisible: button ? getComputedStyle(button).display !== 'none' : false,
+        modalHidden: getComputedStyle(document.getElementById('direct-stream-modal')).display === 'none',
+        receivedText: button ? await (await fetch(button.href)).text() : ''
+      };
+    }, disabledDirectDiskTransfer.filename);
+    const disabledDirectDiskPass = disabledDirectDiskResult.mode === 'memory'
+      && disabledDirectDiskResult.saveVisible
+      && disabledDirectDiskResult.modalHidden
+      && disabledDirectDiskResult.receivedText === disabledDirectDiskTransfer.content;
+    if (disabledDirectDiskResult.fileId) {
+      await Promise.all([page, peerPage].map(browserPage => browserPage.evaluate(fileId => {
+        document.getElementById(`item-${fileId}`)?.remove();
+        window.ActivityTracker.removeTransfer(fileId);
+      }, disabledDirectDiskResult.fileId)));
+    }
+    console.log(disabledDirectDiskPass
+      ? 'PASS disabled direct-to-disk setting receives files without a save-location popup'
+      : 'FAIL disabled direct-to-disk setting receives files without a save-location popup');
+    if (!disabledDirectDiskPass) {
+      console.error('Disabled direct-to-disk diagnostics', disabledDirectDiskResult);
+      process.exitCode = 1;
+    }
+    const ramChoiceResult = await peerPage.evaluate(async () => {
+      localStorage.setItem('emit-direct-disk', 'true');
+      const fileId = 'ram-choice-popup-check';
+      const meta = {
+        id: fileId,
+        name: 'ram-choice-check.bin',
+        originalName: 'ram-choice-check.bin',
+        size: 1024,
+        totalChunks: 1,
+        mime: 'application/octet-stream'
+      };
+      const streamPromise = window.setupDirectToDiskStream(fileId, meta, null);
+      const modal = document.getElementById('direct-stream-modal');
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (getComputedStyle(modal).display !== 'none') break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const modalWasVisible = getComputedStyle(modal).display !== 'none';
+      document.getElementById('direct-stream-memory-btn').click();
+      const stream = await streamPromise;
+      return {
+        modalWasVisible,
+        modalHidden: getComputedStyle(modal).display === 'none',
+        streamIsMemory: stream === null,
+        directHandleCreated: !!window.directStreamHandles[fileId]
+      };
+    });
+    const ramChoicePass = ramChoiceResult.modalWasVisible
+      && ramChoiceResult.modalHidden
+      && ramChoiceResult.streamIsMemory
+      && !ramChoiceResult.directHandleCreated;
+    console.log(ramChoicePass
+      ? 'PASS Save in RAM closes the direct-stream popup and keeps the transfer in memory'
+      : 'FAIL Save in RAM closes the direct-stream popup and keeps the transfer in memory');
+    if (!ramChoicePass) {
+      console.log(ramChoiceResult);
+      process.exitCode = 1;
+    }
     await peerPage.evaluate(() => {
       localStorage.setItem('emit-direct-disk', 'true');
       Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined });
@@ -645,8 +874,216 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       process.exitCode = 1;
     }
     await peerPage.evaluate(() => {
+      Object.defineProperty(window, 'showSaveFilePicker', {
+        configurable: true,
+        value: async ({ suggestedName }) => {
+          const directory = await navigator.storage.getDirectory();
+          return directory.getFileHandle(suggestedName, { create: true });
+        }
+      });
+    });
+    const pauseResumeTransfer = {
+      filename: 'pause-resume-check.bin',
+      size: 4 * 1024 * 1024
+    };
+    const pauseResumeExpectedHash = await page.evaluate(({ filename, size }) => {
+      const bytes = new Uint8Array(size);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+      return crypto.subtle.digest('SHA-256', bytes).then(digest => {
+        const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        const peer = Object.values(window.peers || {}).find(item => item.dc?.readyState === 'open');
+        const originalSend = peer.dc.send.bind(peer.dc);
+        window.__pauseResumeSentChunks = 0;
+        peer.dc.send = data => {
+          originalSend(data);
+          if (typeof data !== 'string') {
+            const transfer = Object.entries(window.activeSends || {})
+              .find(([, state]) => state.file?.name === filename);
+            if (transfer && ++window.__pauseResumeSentChunks === 4) {
+              window.setP2PTransferPaused(transfer[0], true);
+            }
+          }
+        };
+        window.handleFiles([new File([bytes], filename, { type: 'application/octet-stream' })]);
+        return hash;
+      });
+    }, pauseResumeTransfer);
+    await peerPage.waitForFunction(() =>
+      getComputedStyle(document.getElementById('direct-stream-modal')).display !== 'none',
+    { timeout: 10000 });
+    const senderPromptBeforePick = await page.evaluate(() =>
+      getComputedStyle(document.getElementById('direct-stream-modal')).display !== 'none');
+    await peerPage.click('#direct-stream-pick-btn');
+    await Promise.all([
+      page.waitForFunction(filename => Object.values(window.activeSends || {}).some(state =>
+        state.file?.name === filename && state.paused), { timeout: 15000 }, pauseResumeTransfer.filename),
+      peerPage.waitForFunction(filename => Object.values(window.activeReceives || {}).some(meta =>
+        (meta.originalName || meta.name) === filename && meta.paused), { timeout: 15000 }, pauseResumeTransfer.filename)
+    ]);
+    const pauseResumeState = await page.evaluate(filename => {
+      const entry = Object.entries(window.activeSends || {}).find(([, state]) => state.file?.name === filename);
+      return {
+        fileId: entry?.[0],
+        pauseVisible: entry ? document.getElementById(`resume-btn-${entry[0]}`)?.style.display === 'inline-flex' : false,
+        sentChunks: window.__pauseResumeSentChunks || 0
+      };
+    }, pauseResumeTransfer.filename);
+    const receiverResumeVisible = await peerPage.evaluate(fileId =>
+      document.getElementById(`resume-btn-${fileId}`)?.style.display === 'inline-flex', pauseResumeState.fileId);
+    const forcedMissingChunk = await peerPage.evaluate(fileId => {
+      const received = window.receivedChunks[fileId];
+      const indexes = Array.from(received || []).sort((a, b) => a - b);
+      if (indexes.length < 3) return null;
+      const missingIndex = indexes[Math.floor(indexes.length / 2)];
+      received.clear();
+      window.receiveBuffer[fileId] = [];
+      const state = JSON.parse(localStorage.getItem('emit-p2p-resume-state') || '{}');
+      if (state[fileId]?.receivedChunks) {
+        state[fileId].receivedChunks = [];
+        localStorage.setItem('emit-p2p-resume-state', JSON.stringify(state));
+      }
+      return missingIndex;
+    }, pauseResumeState.fileId);
+    if (pauseResumeState.fileId && receiverResumeVisible && forcedMissingChunk !== null) {
+      await peerPage.waitForFunction(fileId => {
+        const state = JSON.parse(localStorage.getItem('emit-p2p-resume-state') || '{}');
+        const saved = state[fileId];
+        return saved?.meta?.paused
+          && saved.receivedChunks?.length === window.receivedChunks[fileId]?.size;
+      }, { timeout: 20000 }, pauseResumeState.fileId);
+      await peerPage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      try {
+        await peerPage.waitForFunction(fileId => {
+          const completed = document.getElementById(`item-${fileId}`)?.classList.contains('completed');
+          const received = window.receivedChunks?.[fileId]?.size || 0;
+          return completed || received > 0;
+        }, { timeout: 20000 }, pauseResumeState.fileId);
+      } catch (error) {
+        console.error('P2P resume restore diagnostics', await peerPage.evaluate(fileId => ({
+          fileId,
+          roomId: window.roomId,
+          signalingId: window.signalingId,
+          socketConnected: window.socket?.connected,
+          receiveIds: Object.keys(window.activeReceives || {}),
+          savedState: JSON.parse(localStorage.getItem('emit-p2p-resume-state') || '{}')[fileId],
+          transferRow: !!document.getElementById(`item-${fileId}`),
+          transferText: document.getElementById(`item-${fileId}`)?.textContent,
+          directStreams: Object.keys(window.directStreamHandles || {}),
+          directModal: getComputedStyle(document.getElementById('direct-stream-modal')).display,
+          toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent.trim())
+        }), pauseResumeState.fileId));
+        throw error;
+      }
+    }
+    await peerPage.waitForFunction(fileId => !!document.getElementById(`item-${fileId}`),
+      { timeout: 10000 }, pauseResumeState.fileId);
+    const restoredReceiveStatus = await peerPage.$eval(
+      `#item-${pauseResumeState.fileId}`,
+      element => element.textContent
+    );
+    const restoredReceiveRowCount = await peerPage.evaluate(filename =>
+      [...document.querySelectorAll('#transfers-container .transfer-item')]
+        .filter(row => row.querySelector('.transfer-name')?.textContent === filename).length,
+    pauseResumeTransfer.filename);
+    try {
+      await peerPage.waitForFunction(fileId =>
+        document.getElementById(`item-${fileId}`)?.classList.contains('completed'),
+      { timeout: 30000 }, pauseResumeState.fileId);
+    } catch (err) {
+      console.error('P2P pause/resume diagnostics', {
+        state: pauseResumeState,
+        receiverResumeVisible,
+        error: err.message
+      });
+      throw err;
+    }
+    const pauseResumeActualHash = await peerPage.evaluate(async filename => {
+      const directory = await navigator.storage.getDirectory();
+      const handle = await directory.getFileHandle(filename);
+      const bytes = await (await handle.getFile()).arrayBuffer();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    }, pauseResumeTransfer.filename);
+    const directStreamPromptStates = await Promise.all([page, peerPage].map(browserPage =>
+      browserPage.evaluate(() => getComputedStyle(document.getElementById('direct-stream-modal')).display === 'none')));
+    const p2pPauseResumePass = pauseResumeState.fileId
+      && pauseResumeState.pauseVisible
+      && receiverResumeVisible
+      && !senderPromptBeforePick
+      && forcedMissingChunk !== null
+      && pauseResumeState.sentChunks >= 4
+      && !/\bPaused\b/i.test(restoredReceiveStatus)
+      && restoredReceiveRowCount === 1
+      && directStreamPromptStates.every(Boolean)
+      && pauseResumeActualHash === pauseResumeExpectedHash;
+    console.log(p2pPauseResumePass
+      ? 'PASS P2P transfer pauses and resumes from the receiver control'
+      : 'FAIL P2P transfer pauses and resumes from the receiver control');
+    if (!p2pPauseResumePass) {
+      console.log({
+        pauseResumeState,
+        receiverResumeVisible,
+        forcedMissingChunk,
+        restoredReceiveStatus,
+        restoredReceiveRowCount,
+        pauseResumeExpectedHash,
+        pauseResumeActualHash
+      });
+      process.exitCode = 1;
+    }
+    await peerPage.evaluate(() => localStorage.setItem('emit-direct-disk', 'false'));
+    await page.evaluate(() => {
+      const file = new File([new Uint8Array(128 * 1024)], 'connected-send-error-check.bin');
+      Object.defineProperty(file, 'slice', {
+        configurable: true,
+        value: () => ({ arrayBuffer: async () => { throw new Error('Injected chunk read failure'); } })
+      });
+      window.handleFiles([file]);
+    });
+    try {
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('.toast')].some(toast =>
+          toast.textContent.includes('Sending failed while the peer data channel was still open')),
+      { timeout: 10000 });
+    } catch (error) {
+      console.error('Connected send error diagnostics', await page.evaluate(() => ({
+        isSpectator: window.isSpectator,
+        peers: Object.values(window.peers || {}).map(peer => ({
+          name: peer.name,
+          channelState: peer.dc?.readyState,
+          connectionState: peer.pc?.connectionState
+        })),
+        sends: Object.keys(window.activeSends || {}),
+        rows: [...document.querySelectorAll('#transfers-container .transfer-item')].map(row => row.textContent),
+        toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent.trim())
+      })), await peerPage.evaluate(() => ({
+        isSpectator: window.isSpectator,
+        receives: Object.keys(window.activeReceives || {}),
+        rows: [...document.querySelectorAll('#transfers-container .transfer-item')].map(row => row.textContent),
+        toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent.trim())
+      })));
+      throw error;
+    }
+    const connectedSendErrorStatus = await page.evaluate(() => ({
+      channelOpen: Object.values(window.peers || {}).some(peer => peer.dc?.readyState === 'open'),
+      message: [...document.querySelectorAll('.toast')]
+        .find(toast => toast.textContent.includes('Sending failed while the peer data channel was still open'))
+        ?.textContent || ''
+    }));
+    const connectedSendErrorPass = connectedSendErrorStatus.channelOpen
+      && !connectedSendErrorStatus.message.includes('The connection failed');
+    console.log(connectedSendErrorPass
+      ? 'PASS connected data-channel send errors are not reported as peer disconnections'
+      : 'FAIL connected data-channel send errors are not reported as peer disconnections');
+    if (!connectedSendErrorPass) {
+      console.log(connectedSendErrorStatus);
+      process.exitCode = 1;
+    }
+    await peerPage.evaluate(() => {
+      localStorage.setItem('emit-direct-disk', 'true');
       window.__originalStorage = navigator.storage;
       Object.defineProperty(navigator, 'storage', { configurable: true, value: {} });
+      Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined });
     });
     await page.evaluate(() => {
       window.handleFiles([new File(['must-not-fall-back-to-ram'], 'storage-unavailable.txt', { type: 'text/plain' })]);
@@ -1304,7 +1741,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       };
     });
     const hoverStylePass = (style, base) => style.background !== base
-      && style.borderRadius === '10px'
+      && style.borderRadius === '12px'
       && style.transitionDuration.split(',').some(value => parseFloat(value) >= 0.18)
       && style.translateX === 2;
     const roomHoverPass = hoverStylePass(roomHoverStyle, roomHoverBase);
@@ -1321,6 +1758,16 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
     const hostedActivityLayout = await page.evaluate(() => {
       const tracker = window.ActivityTracker;
       const previousLinks = tracker.state.hostedLinks;
+      const previousResumeLoader = window.loadHostedResumeState;
+      const previousResumeHandler = window.resumeHostedUploadFromActivity;
+      const previousActivityContainer = tracker.panelRefs.activityContainer;
+      let routedResumeToken = null;
+      window.loadHostedResumeState = token => token === 'hosted-resume-layout-smoke'
+        ? { chunks: [0], chunkCount: 2, fileName: 'resume-smoke.txt' }
+        : null;
+      window.resumeHostedUploadFromActivity = token => {
+        routedResumeToken = token;
+      };
       tracker.state.hostedLinks = {
         'hosted-layout-smoke': {
           name: '10-31-2026 11.49.m4a',
@@ -1328,6 +1775,12 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
           status: 'ready',
           url: 'https://example.test/download',
           expiresAt: Date.now() + 3600000
+        },
+        'hosted-resume-layout-smoke': {
+          name: 'resume-smoke.txt',
+          size: 1024,
+          status: 'uploading',
+          progress: 50
         }
       };
       const container = document.createElement('div');
@@ -1335,9 +1788,16 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       container.innerHTML = `<div class="activity-content">${tracker.renderHostedLinksSection()}</div>`;
       document.body.appendChild(container);
       const row = container.querySelector('[data-hosted-token]');
+      const resumeButton = container.querySelector('[data-activity-action="resume-hosted"]');
       const badge = row.querySelector('.activity-status-badge');
       const badgeRect = badge.getBoundingClientRect();
       const rowRect = row.getBoundingClientRect();
+      const rowStyle = getComputedStyle(row);
+      tracker.panelRefs.activityContainer = container;
+      tracker.setupEventListeners();
+      resumeButton.click();
+      const titleDescGap = parseFloat(getComputedStyle(document.querySelector('#drop-modal .hosted-result-desc')).marginTop);
+      const directFile = getComputedStyle(document.querySelector('#direct-stream-modal .direct-stream-file'));
       const innerScrollers = [...container.querySelectorAll('.activity-content, .activity-section-items')]
         .filter(element => ['auto', 'scroll'].includes(getComputedStyle(element).overflowY));
       const result = {
@@ -1345,15 +1805,34 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
         badgeWidth: badgeRect.width,
         rowWidth: rowRect.width,
         badgeIsCompact: badgeRect.width > 0 && badgeRect.width < rowRect.width * 0.45,
-        singleScrollArea: getComputedStyle(container).overflowY === 'auto' && innerScrollers.length === 0
+        rowHasVisibleFrame: rowStyle.borderTopStyle === 'solid'
+          && rowStyle.borderTopWidth === '1px'
+          && rowStyle.borderLeftWidth === '3px'
+          && parseFloat(rowStyle.borderRadius) >= 10
+          && rowStyle.backgroundColor !== 'rgba(0, 0, 0, 0)',
+        singleScrollArea: getComputedStyle(container).overflowY === 'auto' && innerScrollers.length === 0,
+        resumeButtonVisible: !!resumeButton,
+        resumeButtonRouted: routedResumeToken === 'hosted-resume-layout-smoke',
+        hostedResultHasTitleGap: titleDescGap >= 16,
+        directSaveDialogIsOrganized: directFile.flexDirection === 'column'
+          && parseFloat(directFile.gap) >= 8
+          && parseFloat(directFile.marginTop) >= 16
       };
       tracker.state.hostedLinks = previousLinks;
+      tracker.panelRefs.activityContainer = previousActivityContainer;
+      window.loadHostedResumeState = previousResumeLoader;
+      window.resumeHostedUploadFromActivity = previousResumeHandler;
       container.remove();
       return result;
     });
     const hostedActivityLayoutPass = hostedActivityLayout.badgeInsideDetails
       && hostedActivityLayout.badgeIsCompact
-      && hostedActivityLayout.singleScrollArea;
+      && hostedActivityLayout.rowHasVisibleFrame
+      && hostedActivityLayout.singleScrollArea
+      && hostedActivityLayout.resumeButtonVisible
+      && hostedActivityLayout.resumeButtonRouted
+      && hostedActivityLayout.hostedResultHasTitleGap
+      && hostedActivityLayout.directSaveDialogIsOrganized;
     console.log(hostedActivityLayoutPass
       ? 'PASS hosted tracker status is compact and activity uses one scroll area'
       : 'FAIL hosted tracker status is compact and activity uses one scroll area');
@@ -1364,6 +1843,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
     const hostedUploadPage = await browser.newPage();
     let hostedDownloadPage;
+    let hostedResumePage;
     let hostedUploadResult = {
       completed: false,
       cleaned: false,
@@ -1378,9 +1858,27 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
     try {
       await hostedUploadPage.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await hostedUploadPage.click('#show-hosted-btn');
+      await hostedUploadPage.evaluate(() => {
+        window.__hostedCachePending = false;
+        window.cacheHostedFile = () => {
+          window.__hostedCachePending = true;
+          return new Promise(() => {});
+        };
+        const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+        Object.defineProperty(crypto.subtle, 'encrypt', {
+          configurable: true,
+          value: (...args) => new Promise((resolve, reject) => {
+            setTimeout(() => encrypt(...args).then(resolve, reject), 300);
+          })
+        });
+      });
       const fileInput = await hostedUploadPage.$('#drop-modal-file-input');
       await fileInput.uploadFile(path.resolve(__dirname, '..', 'favicon.png'));
       await hostedUploadPage.click('#drop-modal-upload');
+      await hostedUploadPage.waitForFunction(
+        () => document.getElementById('drop-progress-label')?.textContent.includes('Encrypting chunk 1 of 1'),
+        { timeout: 10000 }
+      );
       await hostedUploadPage.waitForFunction(
         () => !!document.getElementById('drop-result-url')?.value,
         { timeout: 20000 }
@@ -1391,6 +1889,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
         return {
           token,
           url,
+          cacheStillPending: window.__hostedCachePending,
           resultDetailsVisible: !!document.getElementById('hosted-result-filename')?.textContent
             && !!document.getElementById('hosted-result-size')?.textContent
             && !!document.getElementById('hosted-result-expiry')?.textContent
@@ -1485,7 +1984,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       });
       await hostedDownloadPage.click('#drop-download-btn');
       await hostedDownloadPage.waitForFunction(
-        () => document.getElementById('drop-download-btn')?.textContent.includes('Staged in Browser Storage'),
+        () => document.getElementById('drop-download-btn')?.textContent.includes('Download'),
         { timeout: 15000 }
       );
       const hostedDirectSave = await hostedDownloadPage.evaluate(async () => {
@@ -1509,6 +2008,126 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       if (!hostedDirectSavePass) {
         console.error('Hosted direct-save diagnostics', hostedDirectSave);
       }
+      hostedResumePage = await browser.newPage();
+      await hostedResumePage.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      const hostedResumePayload = await hostedResumePage.evaluate(async () => {
+        const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+        const rawKey = new Uint8Array(await crypto.subtle.exportKey('raw', key));
+        const keyB64 = btoa(String.fromCharCode(...rawKey));
+        const ivPrefix = crypto.getRandomValues(new Uint8Array(4));
+        const ivB64 = btoa(String.fromCharCode(...ivPrefix));
+        const plaintext = new TextEncoder().encode('resume works');
+        const chunkSize = 4;
+        const chunks = [];
+        for (let index = 0; index < Math.ceil(plaintext.length / chunkSize); index++) {
+          const iv = new Uint8Array(12);
+          iv.set(ivPrefix);
+          new DataView(iv.buffer).setUint32(8, index, false);
+          const part = plaintext.slice(index * chunkSize, (index + 1) * chunkSize);
+          const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, part);
+          chunks.push(Array.from(new Uint8Array(cipher)));
+        }
+        return { keyB64, ivB64, chunks, text: new TextDecoder().decode(plaintext) };
+      });
+      const hostedResumeToken = new URL(linkData.url).pathname.split('/').pop();
+      const hostedResumeRequests = [];
+      let failHostedResumeChunk = true;
+      await hostedResumePage.setRequestInterception(true);
+      hostedResumePage.on('request', request => {
+        const requestUrl = new URL(request.url());
+        if (requestUrl.pathname === `/drop-info/${hostedResumeToken}`) {
+          request.respond({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              mode: 'chunked',
+              status: 'ready',
+              filename: 'resume.txt',
+              size: 12,
+              expires: Date.now() + 3600000,
+              chunkSize: 4,
+              chunkCount: 3,
+              burnOnDownload: false,
+              isCollection: false
+            })
+          });
+          return;
+        }
+        const chunkMatch = requestUrl.pathname.match(new RegExp(`^/download-chunk/${hostedResumeToken}/(\\d+)$`));
+        if (chunkMatch) {
+          const index = Number(chunkMatch[1]);
+          hostedResumeRequests.push(index);
+          if (index === 1 && failHostedResumeChunk) {
+            failHostedResumeChunk = false;
+            request.respond({ status: 503, body: 'temporary failure' });
+            return;
+          }
+          request.respond({
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: Buffer.from(hostedResumePayload.chunks[index])
+          });
+          return;
+        }
+        request.continue();
+      });
+      const hostedResumeUrl = new URL(linkData.url);
+      hostedResumeUrl.hash = `key=${encodeURIComponent(JSON.stringify([
+        1,
+        hostedResumePayload.keyB64,
+        hostedResumePayload.ivB64,
+        4,
+        3
+      ]))}`;
+      await hostedResumePage.goto(hostedResumeUrl.toString(), { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await hostedResumePage.waitForFunction(
+        () => document.getElementById('expiry-timer')?.style.display === 'inline-flex',
+        { timeout: 10000 }
+      );
+      await hostedResumePage.evaluate(() => {
+        HTMLAnchorElement.prototype.click = function () {
+          window.__hostedResumeDownload = { url: this.href, filename: this.download };
+        };
+      });
+      await hostedResumePage.click('#drop-download-btn');
+      await hostedResumePage.waitForFunction(() =>
+        document.getElementById('drop-download-btn')?.textContent.includes('Resume Download'),
+      { timeout: 15000 });
+      const partialHostedResume = await hostedResumePage.evaluate(token =>
+        JSON.parse(localStorage.getItem(`emit-download-resume-${token}`) || 'null'), hostedResumeToken);
+      await hostedResumePage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+      await hostedResumePage.waitForFunction(() =>
+        document.getElementById('drop-download-btn')?.textContent.includes('Resume Download'),
+      { timeout: 10000 });
+      await hostedResumePage.evaluate(() => {
+        HTMLAnchorElement.prototype.click = function () {
+          window.__hostedResumeDownload = { url: this.href, filename: this.download };
+        };
+      });
+      await hostedResumePage.click('#drop-download-btn');
+      await hostedResumePage.waitForFunction(() =>
+        document.getElementById('drop-download-btn')?.textContent.includes('Download'),
+      { timeout: 15000 });
+      const hostedResumeOutput = await hostedResumePage.evaluate(async () => {
+        const saved = window.__hostedResumeDownload;
+        const text = saved ? await (await fetch(saved.url)).text() : '';
+        return { filename: saved?.filename, text };
+      });
+      const hostedResumePass = partialHostedResume?.chunks?.length === 1
+        && hostedResumeRequests.join(',') === '0,1,1,2'
+        && hostedResumeOutput.filename === 'resume.txt'
+        && hostedResumeOutput.text === hostedResumePayload.text;
+      console.log(hostedResumePass
+        ? 'PASS hosted download resumes saved chunks after a reload'
+        : 'FAIL hosted download resumes saved chunks after a reload');
+      if (!hostedResumePass) {
+        console.error('Hosted resume diagnostics', {
+          partialHostedResume,
+          hostedResumeRequests,
+          hostedResumeOutput
+        });
+        process.exitCode = 1;
+      }
       await hostedUploadPage.evaluate(previous => {
         if (previous === null) localStorage.removeItem('emit-p2p-rooms');
         else localStorage.setItem('emit-p2p-rooms', previous);
@@ -1525,6 +2144,7 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
         const cleanupResponse = await fetch('/drop-cancel', { method: 'POST', body });
         return {
           completed: !!token && url.includes(`/h/${token}#`) && info?.status === 'ready',
+          cacheDidNotBlockUpload: details.cacheStillPending,
           cleaned: cleanupResponse.ok,
           resultDetailsVisible: details.resultDetailsVisible,
           resultLayoutPass: details.resultLayoutPass,
@@ -1546,9 +2166,11 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       process.exitCode = 1;
     } finally {
       try { await hostedDownloadPage?.close(); } catch {}
+      try { await hostedResumePage?.close(); } catch {}
       await hostedUploadPage.close();
     }
     const hostedUploadPass = hostedUploadResult.completed
+    && hostedUploadResult.cacheDidNotBlockUpload
       && hostedUploadResult.cleaned
       && hostedUploadResult.resultDetailsVisible
       && hostedUploadResult.resultLayoutPass
@@ -1564,10 +2186,226 @@ async function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
       console.log({ hostedUploadResult });
       process.exitCode = 1;
     }
+    const largeReceiveStorage = await peerPage.evaluate(async () => {
+      const peerId = `large-storage-peer-${Date.now()}`;
+      const fileId = `large-storage-file-${Date.now()}`;
+      const peer = { id: peerId, name: 'Storage Check', ecdhKey: null, dc: null };
+      const channel = {
+        readyState: 'open',
+        send(data) {
+          if (JSON.parse(data).type === 'file-storage-probe') {
+            setTimeout(() => channel.onmessage?.({
+              data: JSON.stringify({ type: 'file-storage-probe-ready' })
+            }), 0);
+          }
+        }
+      };
+      window.peers[peerId] = peer;
+      window.setupDataChannel(channel, peerId);
+      channel.onmessage({
+        data: JSON.stringify({
+          type: 'file-meta-envelope',
+          payload: {
+            encrypted: false,
+            data: JSON.stringify({
+              type: 'file-meta',
+              id: fileId,
+              name: 'large-opfs-smoke.bin',
+              originalName: 'large-opfs-smoke.bin',
+              size: 500 * 1024 * 1024 + 1,
+              totalChunks: 8001,
+              mime: 'application/octet-stream'
+            })
+          }
+        })
+      });
+      const started = Date.now();
+      while (!window.directStreamHandles[fileId] && Date.now() - started < 10000) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      const stream = window.directStreamHandles[fileId];
+      const result = {
+        filename: window.activeReceives[fileId]?.originalName || '',
+        streamKind: stream?.kind || null,
+        modalHidden: getComputedStyle(document.getElementById('direct-stream-modal')).display === 'none'
+      };
+      if (stream?.writable) await stream.writable.abort();
+      if (stream?.handle) {
+        const directory = await navigator.storage.getDirectory();
+        await directory.removeEntry(stream.handle.name);
+      }
+      delete window.directStreamHandles[fileId];
+      delete window.activeReceives[fileId];
+      delete window.peers[peerId];
+      document.getElementById(`item-${fileId}`)?.remove();
+      window.ActivityTracker.removeTransfer(fileId);
+      return result;
+    });
+    const largeReceiveStoragePass = largeReceiveStorage.filename === 'large-opfs-smoke.bin'
+      && largeReceiveStorage.streamKind === 'opfs'
+      && largeReceiveStorage.modalHidden;
+    console.log(largeReceiveStoragePass
+      ? 'PASS large P2P receive stages in browser storage without a save-location popup'
+      : 'FAIL large P2P receive stages in browser storage without a save-location popup');
+    if (!largeReceiveStoragePass) {
+      console.error('Large P2P storage diagnostics', largeReceiveStorage);
+      process.exitCode = 1;
+    }
+    nearbySenderContext = await browser.createBrowserContext();
+    nearbyReceiverContext = await browser.createBrowserContext();
+    const nearbySenderPage = await nearbySenderContext.newPage();
+    const nearbyReceiverPage = await nearbyReceiverContext.newPage();
+    const nearbyTransferDiagnostics = [];
+    for (const [nearbyPage, label] of [[nearbySenderPage, 'sender'], [nearbyReceiverPage, 'receiver']]) {
+      nearbyPage.on('console', message => {
+        if (message.type() === 'error') nearbyTransferDiagnostics.push(`${label}: ${message.text()}`);
+      });
+      nearbyPage.on('pageerror', error => nearbyTransferDiagnostics.push(`${label} page error: ${error.message}`));
+      await nearbyPage.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      await nearbyPage.waitForFunction(() => window.socket?.connected, { timeout: 10000 });
+    }
+    const nearbyDeviceIds = await Promise.all([
+      nearbySenderPage.evaluate(() => localStorage.getItem('ys_device_id')),
+      nearbyReceiverPage.evaluate(() => localStorage.getItem('ys_device_id'))
+    ]);
+    const [nearbySenderDeviceId, nearbyReceiverDeviceId] = nearbyDeviceIds;
+    await Promise.all([
+      nearbySenderPage.waitForFunction(receiverId =>
+        [...document.querySelectorAll('.nearby-mode-btn')].some(button =>
+          button.dataset.targetId === receiverId && button.dataset.mode === 'p2p'),
+      { timeout: 10000 }, nearbyReceiverDeviceId),
+      nearbyReceiverPage.waitForFunction(senderId =>
+        [...document.querySelectorAll('.nearby-mode-btn')].some(button =>
+          button.dataset.targetId === senderId && button.dataset.mode === 'p2p'),
+      { timeout: 10000 }, nearbySenderDeviceId)
+    ]);
+    const nearbyTransferPayload = await nearbySenderPage.evaluate(receiverId => {
+      const fileName = 'nearby-p2p-smoke.bin';
+      const bytes = new Uint8Array(128 * 1024);
+      for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
+      const file = new File([bytes], fileName, { type: 'application/octet-stream' });
+      const button = [...document.querySelectorAll('.nearby-mode-btn')].find(item =>
+        item.dataset.targetId === receiverId && item.dataset.mode === 'p2p');
+      if (!button) throw new Error('Nearby P2P action was not rendered');
+      button.click();
+      const input = document.getElementById('nearby-file-picker');
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return crypto.subtle.digest('SHA-256', bytes).then(digest => ({
+        fileName,
+        expectedHash: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      }));
+    }, nearbyReceiverDeviceId);
+    try {
+      await nearbyReceiverPage.waitForFunction(
+        () => getComputedStyle(document.getElementById('nearby-request-modal')).display !== 'none',
+        { timeout: 10000 }
+      );
+      await nearbyReceiverPage.click('#nearby-accept-btn');
+      await Promise.all([
+        nearbySenderPage.waitForFunction(fileName =>
+          [...document.querySelectorAll('#transfers-container .transfer-item')].some(row =>
+            row.querySelector('.transfer-name')?.textContent === fileName && row.classList.contains('completed')),
+        { timeout: 30000 }, nearbyTransferPayload.fileName),
+        nearbyReceiverPage.waitForFunction(fileName =>
+          [...document.querySelectorAll('#transfers-container .transfer-item')].some(row =>
+            row.querySelector('.transfer-name')?.textContent === fileName && row.classList.contains('completed')),
+        { timeout: 30000 }, nearbyTransferPayload.fileName)
+      ]);
+    } catch (error) {
+      console.error('Nearby P2P transfer diagnostics', {
+        error: error.message,
+        sender: await nearbySenderPage.evaluate(() => ({
+          roomId: window.roomId,
+          peers: Object.values(window.peers || {}).map(peer => ({
+            name: peer.name,
+            channelState: peer.dc?.readyState,
+            connectionState: peer.pc?.connectionState
+          })),
+          rows: [...document.querySelectorAll('#transfers-container .transfer-item')].map(row => row.textContent),
+          toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent.trim())
+        })),
+        receiver: await nearbyReceiverPage.evaluate(() => ({
+          roomId: window.roomId,
+          peers: Object.values(window.peers || {}).map(peer => ({
+            name: peer.name,
+            channelState: peer.dc?.readyState,
+            connectionState: peer.pc?.connectionState
+          })),
+          rows: [...document.querySelectorAll('#transfers-container .transfer-item')].map(row => row.textContent),
+          toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent.trim())
+        })),
+        nearbyTransferDiagnostics
+      });
+      throw error;
+    }
+    const nearbyReceivedHash = await nearbyReceiverPage.evaluate(async fileName => {
+      const row = [...document.querySelectorAll('#transfers-container .transfer-item')]
+        .find(item => item.querySelector('.transfer-name')?.textContent === fileName);
+      const download = row?.querySelector('.btn-download[href]');
+      if (!download) return null;
+      const bytes = await (await fetch(download.href)).arrayBuffer();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    }, nearbyTransferPayload.fileName);
+    const nearbyP2PTransferPass = nearbyReceivedHash === nearbyTransferPayload.expectedHash
+      && nearbyTransferDiagnostics.length === 0;
+    console.log(nearbyP2PTransferPass
+      ? 'PASS Nearby P2P sends and receives a file successfully'
+      : 'FAIL Nearby P2P sends and receives a file successfully');
+    if (!nearbyP2PTransferPass) {
+      console.error({ nearbyTransferPayload, nearbyReceivedHash, nearbyTransferDiagnostics });
+      process.exitCode = 1;
+    }
+    await nearbyReceiverPage.evaluate(() => {
+      window.__nearbyHostedOpened = null;
+      window.open = (url, target) => {
+        window.__nearbyHostedOpened = { url, target };
+        return null;
+      };
+    });
+    await nearbySenderPage.evaluate(receiverId => {
+      const fileName = 'nearby-hosted-smoke.txt';
+      const file = new File(['nearby hosted transfer'], fileName, { type: 'text/plain' });
+      const button = [...document.querySelectorAll('.nearby-mode-btn')].find(item =>
+        item.dataset.targetId === receiverId && item.dataset.mode === 'hosted');
+      if (!button) throw new Error('Nearby hosted action was not rendered');
+      button.click();
+      const input = document.getElementById('nearby-file-picker');
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, nearbyReceiverDeviceId);
+    await nearbyReceiverPage.waitForFunction(
+      () => getComputedStyle(document.getElementById('nearby-hosted-request-modal')).display !== 'none',
+      { timeout: 30000 }
+    );
+    const nearbyHostedFilename = await nearbyReceiverPage.$eval(
+      '#nearby-hosted-filename',
+      element => element.textContent
+    );
+    await nearbyReceiverPage.click('#nearby-hosted-accept-btn');
+    await nearbyReceiverPage.waitForFunction(() => !!window.__nearbyHostedOpened, { timeout: 5000 });
+    const nearbyHostedOpened = await nearbyReceiverPage.evaluate(() => window.__nearbyHostedOpened);
+    const nearbyHostedTransferPass = nearbyHostedFilename === 'nearby-hosted-smoke.txt'
+      && nearbyHostedOpened?.url?.includes('/h/')
+      && nearbyHostedOpened.target === '_blank';
+    console.log(nearbyHostedTransferPass
+      ? 'PASS Nearby hosted file upload reaches and opens for the recipient'
+      : 'FAIL Nearby hosted file upload reaches and opens for the recipient');
+    if (!nearbyHostedTransferPass) {
+      console.error({ nearbyHostedFilename, nearbyHostedOpened, nearbyTransferDiagnostics });
+      process.exitCode = 1;
+    }
   } catch (e) {
     console.error('FAIL browser smoke', e.stack || e.message);
     process.exitCode = 1;
   } finally {
+    try { await nearbySenderContext?.close(); } catch {}
+    try { await nearbyReceiverContext?.close(); } catch {}
     try { await peerContext?.close(); } catch {}
     try { await browser?.close(); } catch {}
     try { server.kill(); } catch {}

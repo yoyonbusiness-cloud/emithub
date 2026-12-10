@@ -329,7 +329,7 @@ let receivedChunks = {};
 let activeReceives = {};
 let directStreamHandles = {};
 const CHUNK_SIZE = 64 * 1024;
-const RECEIVE_PERSIST_EVERY_CHUNKS = 16;
+const RECEIVE_PERSIST_EVERY_CHUNKS = 256;
 const P2P_RESUME_STORAGE_KEY = 'emit-p2p-resume-state';
 const P2P_SEND_RESUME_STORAGE_KEY = 'emit-p2p-send-resume-state';
 
@@ -391,6 +391,18 @@ function respondToFileStorageRequest(peer, type, fileId, error) {
     peer.dc.send(JSON.stringify({ type, fileId, ...(error ? { error } : {}) }));
 }
 
+function sendP2PControl(peer, message) {
+    if (!peer?.dc || peer.dc.readyState !== 'open') return false;
+    try {
+        peer.dc.send(JSON.stringify(message));
+        return true;
+    } catch (err) {
+        console.warn('Could not send transfer control message:', err);
+        showToast('Transfer Control Failed', 'The connection changed. Reconnect before resuming.', 'warning');
+        return false;
+    }
+}
+
 function createDirectStream(fileId, handle, kind, writable) {
     const streamObj = {
         handle,
@@ -441,7 +453,7 @@ async function createOpfsDirectStream(fileId, meta, persistedState) {
     const directory = await storage.getDirectory();
     const handle = await directory.getFileHandle(fileName, { create: true });
     const existingFile = await handle.getFile();
-    const keepExistingData = receivedChunksForFile.length > 0;
+    const keepExistingData = persistedState?.storageKind === 'opfs' && receivedChunksForFile.length > 0;
     const expectedStoredSize = receivedChunksForFile.reduce((size, index) => {
         const start = index * CHUNK_SIZE;
         return Math.max(size, start + Math.max(0, Math.min(CHUNK_SIZE, meta.size - start)));
@@ -502,6 +514,12 @@ async function failDirectReceive(fileId, peer, stream) {
     delete receivedChunks[fileId];
     delete activeReceives[fileId];
     clearPersistedPartialReceive(fileId);
+    clearPersistedP2PReceiveChunks(fileId).catch((err) => {
+        console.warn('Could not clear failed received chunks:', err);
+    });
+    clearPersistedP2PReceiveHandle(fileId).catch((err) => {
+        console.warn('Could not clear failed receive destination:', err);
+    });
     updateTransferProgress(fileId, 0, 'Save Failed', '', '');
     setResumeButtonState(fileId, false, null);
     showToast('Direct-to-Disk Failed', message, 'error');
@@ -518,16 +536,71 @@ async function setupDirectToDiskStream(fileId, meta, persistedState) {
     const modal = document.getElementById('direct-stream-modal');
     const fnEl = document.getElementById('direct-stream-filename');
     const fsEl = document.getElementById('direct-stream-filesize');
+    const copyEl = document.getElementById('direct-stream-copy');
+    const memoryNote = document.getElementById('direct-stream-memory-note');
     const pickBtn = document.getElementById('direct-stream-pick-btn');
     const memBtn = document.getElementById('direct-stream-memory-btn');
+    const memoryUnavailable = meta.size >= DIRECT_STREAM_THRESHOLD_BYTES;
 
-    const hasPersistedChunks = Array.isArray(persistedState?.receivedChunks)
-        && persistedState.receivedChunks.length > 0;
-    if (!hasPersistedChunks && typeof window.showSaveFilePicker === 'function' && modal && pickBtn && memBtn) {
-        if (fnEl) fnEl.textContent = meta.originalName || meta.name || 'file';
-        if (fsEl) fsEl.textContent = typeof formatBytes === 'function' ? formatBytes(meta.size || 0) : ((meta.size || 0) + ' bytes');
-        memBtn.disabled = meta.size >= DIRECT_STREAM_THRESHOLD_BYTES;
-        memBtn.title = memBtn.disabled ? 'Large files must be streamed to storage.' : '';
+    let persistedHandle = null;
+    if (persistedState?.storageKind === 'picker' || !persistedState) {
+        persistedHandle = await getPersistedP2PReceiveHandle(fileId);
+    }
+    const shouldRestorePicker = persistedState?.storageKind === 'picker' || !!persistedHandle;
+    if (shouldRestorePicker) {
+        let handle = persistedHandle;
+        try {
+            const permission = handle && typeof handle.queryPermission === 'function'
+                ? await handle.queryPermission({ mode: 'readwrite' })
+                : handle ? 'granted' : 'denied';
+            if (handle && permission === 'granted') {
+                const writable = await handle.createWritable({ keepExistingData: true });
+                const streamObj = createDirectStream(fileId, handle, 'picker', writable);
+                streamObj.handlePersisted = true;
+                auditLog(`Resuming direct-to-disk transfer for "${meta.name}".`);
+                return streamObj;
+            }
+        } catch (err) {
+            console.warn('Could not reopen the selected save location:', err);
+        }
+
+        clearPersistedPartialReceive(fileId);
+        clearPersistedP2PReceiveHandle(fileId).catch((err) => {
+            console.warn('Could not clear the previous save location:', err);
+        });
+        receivedChunks[fileId] = new Set();
+        showToast(
+            'Resuming in Browser Storage',
+            'The previous save location is unavailable after refresh. The transfer will restart in browser storage.',
+            'warning'
+        );
+        const streamObj = await createOpfsDirectStream(fileId, meta, null);
+        auditLog(`Incoming file "${meta.name}" will resume in browser storage.`);
+        return streamObj;
+    }
+
+    if (memoryUnavailable) {
+        const streamObj = await createOpfsDirectStream(fileId, meta, persistedState);
+        auditLog(`Incoming file "${meta.name}" will be staged in browser storage.`);
+        return streamObj;
+    }
+
+    if (fnEl) fnEl.textContent = meta.originalName || meta.name || 'file';
+    if (fsEl) fsEl.textContent = typeof formatBytes === 'function' ? formatBytes(meta.size || 0) : ((meta.size || 0) + ' bytes');
+    if (copyEl) copyEl.textContent = 'Choose a destination. Received data is saved periodically so an interrupted transfer can resume.';
+    if (memBtn) {
+        memBtn.disabled = memoryUnavailable;
+        memBtn.textContent = memoryUnavailable ? 'RAM unavailable' : 'Save in RAM';
+        memBtn.title = memoryUnavailable ? 'RAM saving is unavailable for files over 500 MB.' : '';
+    }
+    if (memoryNote) {
+        memoryNote.hidden = !memoryUnavailable;
+        memoryNote.textContent = memoryUnavailable
+            ? 'RAM saving is disabled for files over 500 MB to avoid exhausting browser memory.'
+            : '';
+    }
+
+    if (!shouldRestorePicker && typeof window.showSaveFilePicker === 'function' && modal && pickBtn && memBtn) {
         modal.style.display = 'flex';
         if (typeof playProceduralSound === 'function') playProceduralSound('chime');
 
@@ -540,6 +613,13 @@ async function setupDirectToDiskStream(fileId, meta, persistedState) {
                     });
                     const writable = await handle.createWritable();
                     const streamObj = createDirectStream(fileId, handle, 'picker', writable);
+                    try {
+                        await savePersistedP2PReceiveHandle(fileId, handle);
+                        streamObj.handlePersisted = true;
+                    } catch (err) {
+                        console.warn('Could not save the selected location for resume:', err);
+                        showToast('Resume May Restart', 'The selected save location could not be saved for this browser session.', 'warning');
+                    }
                     auditLog(`Direct-to-Disk stream created for "${meta.name}" — writing chunks straight to disk.`);
                     resolve(streamObj);
                 } catch (err) {
@@ -562,6 +642,13 @@ async function setupDirectToDiskStream(fileId, meta, persistedState) {
             memBtn.onclick = () => {
                 if (memBtn.disabled) return;
                 modal.style.display = 'none';
+                if (memoryNote) memoryNote.hidden = true;
+                auditLog(`Incoming file "${meta.name}" will be kept in browser memory until download.`);
+                showToast(
+                    'Saving in Browser Memory',
+                    'The transfer will remain in memory until it is complete.',
+                    'info'
+                );
                 resolve(null);
             };
         });
@@ -653,8 +740,22 @@ function flushDirectStreamBuffer(fileId) {
     }
 }
 
+async function commitDirectStreamForResume(fileId) {
+    const stream = directStreamHandles[fileId];
+    if (!stream?.writable || stream.error) {
+        if (stream?.error) throw stream.error;
+        return;
+    }
+
+    await stream.writeQueue;
+    if (stream.error) throw stream.error;
+    await stream.writable.close();
+    stream.writable = await stream.handle.createWritable({ keepExistingData: true });
+}
+
 let p2pTransfersResuming = {};
 let transferSpeedStats = {};
+let p2pTransferRestorePromise = null;
 
 function ensureTransferScreenVisibleForRestore() {
     const container = document.getElementById('transfers-container');
@@ -682,6 +783,7 @@ function restoreCompletedTransferRow(fileId, transfer) {
     if (downloadBtn) {
         downloadBtn.style.pointerEvents = isDownload ? 'auto' : 'none';
         downloadBtn.style.opacity = isDownload ? '1' : '0.4';
+        downloadBtn.style.display = isDownload ? 'inline-flex' : 'none';
     }
     const cancelBtn = document.getElementById(`cancel-transfer-${fileId}`);
     if (cancelBtn) {
@@ -696,6 +798,19 @@ function restoreCompletedTransferRow(fileId, transfer) {
 }
 
 async function restorePersistedP2PTransfers() {
+    if (p2pTransferRestorePromise) return p2pTransferRestorePromise;
+    const restorePromise = restorePersistedP2PTransfersOnce();
+    p2pTransferRestorePromise = restorePromise;
+    try {
+        return await restorePromise;
+    } finally {
+        if (p2pTransferRestorePromise === restorePromise) {
+            p2pTransferRestorePromise = null;
+        }
+    }
+}
+
+async function restorePersistedP2PTransfersOnce() {
     const container = document.getElementById('transfers-container');
     if (!container) {
         return false;
@@ -709,22 +824,49 @@ async function restorePersistedP2PTransfers() {
     const activeRoomKey = (roomId || signalingId || '').toString().trim().toUpperCase();
     const sendState = backfillSendResumeStateFromActivity();
     const state = loadP2PResumeState();
-    Object.values(state).forEach((entry) => {
-        if (!entry || !entry.meta || !entry.receivedChunks || !entry.receivedChunks.length) return;
+    for (const entry of Object.values(state)) {
+        if (!entry || !entry.meta) continue;
         const meta = entry.meta;
         const entryRoomKey = (meta.roomId || '').toString().trim().toUpperCase();
-        if (activeRoomKey && entryRoomKey && entryRoomKey !== activeRoomKey) return;
-        if (document.getElementById(`item-${meta.id}`)) return;
-        activeReceives[meta.id] = { ...meta, senderId: meta.senderId || null };
-        receiveBuffer[meta.id] = receiveBuffer[meta.id] || [];
-        receivedChunks[meta.id] = new Set(entry.receivedChunks);
+        if (activeRoomKey && entryRoomKey && entryRoomKey !== activeRoomKey) continue;
+        if (document.getElementById(`item-${meta.id}`)) continue;
+        if (entry.storageKind === 'opfs' || entry.storageKind === 'picker') {
+            const indexes = Array.isArray(entry.receivedChunks)
+                ? entry.receivedChunks.filter(index => Number.isSafeInteger(index) && index >= 0 && index < meta.totalChunks)
+                : [];
+            if (!indexes.length) continue;
+            receivedChunks[meta.id] = new Set(indexes);
+        } else {
+            let restored = false;
+            try {
+                restored = await restorePersistedReceiveChunks(meta);
+            } catch (err) {
+                console.error('Could not restore saved received chunks:', err);
+                showToast('Resume Unavailable', 'Saved receive progress could not be read.', 'warning');
+            }
+            if (!restored) {
+                clearPersistedPartialReceive(meta.id);
+                clearPersistedP2PReceiveChunks(meta.id).catch((err) => {
+                    console.warn('Could not clear stale received chunks:', err);
+                });
+                clearPersistedP2PReceiveHandle(meta.id).catch((err) => {
+                    console.warn('Could not clear stale receive destination:', err);
+                });
+                continue;
+            }
+        }
+        activeReceives[meta.id] = {
+            ...meta,
+            senderId: meta.senderId || null,
+            storageReady: false
+        };
         if (meta.roomId && typeof ActivityTracker !== 'undefined') {
             ActivityTracker.addP2PRoom(meta.roomId, { name: meta.roomId });
         }
         createTransferElement(meta.id, meta.originalName || meta.name, meta.size, true, null, meta.nickname);
         restoredAny = true;
-        const progress = Math.min(((entry.receivedChunks.length * CHUNK_SIZE) / meta.size) * 100, 100);
-        updateTransferProgress(meta.id, progress, 'Paused - waiting to resume', '', '');
+        const progress = Math.min(((receivedChunks[meta.id].size * CHUNK_SIZE) / meta.size) * 100, 100);
+        updateTransferProgress(meta.id, progress, 'Waiting for sender to reconnect', '', '');
         if (typeof ActivityTracker !== 'undefined') {
             ActivityTracker.addTransfer(meta.id, {
                 name: meta.originalName || meta.name,
@@ -733,12 +875,15 @@ async function restorePersistedP2PTransfers() {
                 roomId: meta.roomId || roomId || null,
                 direction: 'download',
                 progress,
-                paused: true,
-                pausedLabel: 'Waiting for sender'
+                speed: 'Waiting for sender',
+                eta: 'Reconnecting',
+                paused: false,
+                pausedLabel: ''
             });
         }
+        setPauseButtonState(meta.id, false, null);
         setResumeButtonState(meta.id, false, null);
-    });
+    }
 
     for (const entry of Object.values(sendState)) {
         if (!entry || !entry.fileId || !entry.fileName || !entry.fileSize) return;
@@ -906,10 +1051,26 @@ function hasPersistedTransferActivityForCurrentRoom() {
 }
 
 function getSavedReceiveProgress(meta) {
-    const saved = loadP2PResumeState()[meta.id];
-    if (!saved || !saved.receivedChunks || !saved.receivedChunks.length) return null;
-    receivedChunks[meta.id] = new Set(saved.receivedChunks);
-    return Math.min(((saved.receivedChunks.length * CHUNK_SIZE) / meta.size) * 100, 100);
+    const chunks = receivedChunks[meta.id];
+    if (!chunks || !chunks.size) return null;
+    return Math.min(((chunks.size * CHUNK_SIZE) / meta.size) * 100, 100);
+}
+
+async function restorePersistedReceiveChunks(meta) {
+    const stored = await getPersistedP2PReceiveChunks(meta.id);
+    const totalChunks = Math.ceil(meta.size / CHUNK_SIZE);
+    const buffer = [];
+    const indexes = new Set();
+    for (const [index, value] of stored) {
+        if (!Number.isSafeInteger(index) || index < 0 || index >= totalChunks || !value) continue;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        buffer[index] = chunk;
+        indexes.add(index);
+    }
+    if (!indexes.size) return false;
+    receiveBuffer[meta.id] = buffer;
+    receivedChunks[meta.id] = indexes;
+    return true;
 }
 
 function setP2PTransferResuming(fileId, isResuming) {
@@ -1045,6 +1206,12 @@ function clearPersistedTransferArtifacts(fileId) {
     clearPersistedPausedSend(fileId);
     clearPersistedPartialReceive(fileId);
     clearCachedP2PSendFile(fileId).catch(() => { });
+    clearPersistedP2PReceiveChunks(fileId).catch((err) => {
+        console.warn('Could not clear saved received chunks:', err);
+    });
+    clearPersistedP2PReceiveHandle(fileId).catch((err) => {
+        console.warn('Could not clear saved receive destination:', err);
+    });
     if (typeof ActivityTracker !== 'undefined') {
         ActivityTracker.removeTransfer(fileId);
     }
@@ -1053,8 +1220,9 @@ function clearPersistedTransferArtifacts(fileId) {
 function persistPartialReceive(fileId) {
     const meta = activeReceives[fileId];
     const chunks = receivedChunks[fileId];
-    if (!meta || !chunks || chunks.size === 0) return;
-    if (directStreamHandles[fileId]?.kind === 'picker') {
+    if (!meta || !chunks || chunks.size === 0 || meta.resumeStorageFailed) return;
+    const stream = directStreamHandles[fileId];
+    if (stream?.kind === 'picker' && !stream.handlePersisted) {
         clearPersistedPartialReceive(fileId);
         return;
     }
@@ -1065,6 +1233,7 @@ function persistPartialReceive(fileId) {
             roomId: roomId || meta.roomId || null
         },
         receivedChunks: Array.from(chunks),
+        storageKind: stream?.kind || 'memory',
         updatedAt: Date.now()
     };
     saveP2PResumeState(state);
@@ -1082,6 +1251,13 @@ function setResumeButtonState(fileId, visible, onClick) {
     if (!resumeBtn) return;
     resumeBtn.style.display = visible ? 'inline-flex' : 'none';
     resumeBtn.onclick = visible ? onClick : null;
+}
+
+function setPauseButtonState(fileId, visible, onClick) {
+    const pauseBtn = document.getElementById(`pause-btn-${fileId}`);
+    if (!pauseBtn) return;
+    pauseBtn.style.display = visible ? 'inline-flex' : 'none';
+    pauseBtn.onclick = visible ? onClick : null;
 }
 
 function forceTransferDirection(fileId, isReceiving, size = null) {
@@ -1112,31 +1288,121 @@ function forceTransferDirection(fileId, isReceiving, size = null) {
     }
 }
 
-function showReceivePausedState(meta, peer) {
+function showReceivePausedState(meta, peer, label = `waiting for ${peer.name}`) {
     const progress = Math.min((((receivedChunks[meta.id] || new Set()).size * CHUNK_SIZE) / meta.size) * 100, 100);
-    setResumeButtonState(meta.id, false, null);
-    updateTransferProgress(meta.id, progress, `Paused - waiting for ${peer.name}`, '', '');
+    setPauseButtonState(meta.id, false, null);
+    setResumeButtonState(meta.id, true, () => requestReceiveResume(meta.id));
+    updateTransferProgress(meta.id, progress, `Paused - ${label}`, '', '');
     if (typeof ActivityTracker !== 'undefined') {
         ActivityTracker.updateTransfer(meta.id, {
             progress,
             speed: 'Paused',
-            eta: 'Waiting for sender',
+            eta: label,
             paused: true,
-            pausedLabel: `Waiting for ${peer.name}`
+            pausedLabel: label
         });
     }
 }
 
-function markSendPaused(fileId, peerName, progress = null) {
+function requestReceiveResume(fileId) {
+    const meta = activeReceives[fileId];
+    if (!meta) return false;
+    const peer = peers[meta.senderId];
+    if (!peer?.dc || peer.dc.readyState !== 'open') {
+        showToast('Still Waiting', 'The sender is not connected yet.', 'info');
+        return true;
+    }
+
+    if (!sendP2PControl(peer, {
+        type: 'resume-request',
+        fileId,
+        receivedChunks: Array.from(receivedChunks[fileId] || []).sort((a, b) => a - b)
+    })) return true;
+
+    meta.paused = false;
+    setResumeButtonState(fileId, false, null);
+    setPauseButtonState(fileId, true, () => setP2PTransferPaused(fileId, true));
+    updateTransferProgress(fileId, Math.min((((receivedChunks[fileId] || new Set()).size * CHUNK_SIZE) / meta.size) * 100, 100), 'Waiting for sender', '', '');
+    if (typeof ActivityTracker !== 'undefined') {
+        ActivityTracker.updateTransfer(fileId, {
+            paused: false,
+            pausedLabel: '',
+            speed: 'Resuming',
+            eta: 'Waiting for sender'
+        });
+    }
+    return true;
+}
+
+function setP2PTransferPaused(fileId, paused) {
+    const sendState = activeSends[fileId];
+    if (sendState) {
+        const peer = peers[sendState.targetId];
+        if (paused) {
+            if (sendState.paused) return true;
+            sendState.paused = true;
+            sendState.manualPaused = true;
+            if (peer?.dc?.readyState === 'open') sendP2PControl(peer, { type: 'transfer-pause', fileId });
+            markSendPaused(fileId, peer?.name || sendState.peerName || 'peer', sendState.progress ?? null, 'paused by you');
+            if (typeof ActivityTracker !== 'undefined') {
+                ActivityTracker.updateTransfer(fileId, {
+                    paused: true,
+                    pausedLabel: 'Paused'
+                });
+            }
+            return true;
+        }
+
+        if (!sendState.paused) return true;
+        if (!peer?.dc || peer.dc.readyState !== 'open') {
+            showToast('Still Waiting', 'The receiver is not connected yet.', 'info');
+            return true;
+        }
+        if (!sendP2PControl(peer, { type: 'resume-query', fileId })) return true;
+        updateTransferProgress(fileId, sendState.progress || 0, 'Waiting for receiver', '', '');
+        return true;
+    }
+
+    const receiveMeta = activeReceives[fileId];
+    if (!receiveMeta) return false;
+    const peer = peers[receiveMeta.senderId];
+    if (!paused) return requestReceiveResume(fileId);
+    if (receiveMeta.paused) return true;
+
+    if (peer?.dc?.readyState === 'open'
+        && !sendP2PControl(peer, { type: 'transfer-pause', fileId })) return true;
+    receiveMeta.paused = true;
+    showReceivePausedState(receiveMeta, peer || { name: 'sender' }, 'paused by you');
+    const stream = directStreamHandles[fileId];
+    if (stream) {
+        flushDirectStreamBuffer(fileId);
+        stream.writeQueue.then(async () => {
+            if (stream.error) throw stream.error;
+            await commitDirectStreamForResume(fileId);
+            persistPartialReceive(fileId);
+        }).catch((err) => {
+            console.error('Could not save paused transfer progress:', err);
+            showToast('Resume Unavailable', 'The received progress could not be saved.', 'error');
+        });
+    } else {
+        persistPartialReceive(fileId);
+    }
+    return true;
+}
+
+window.setP2PTransferPaused = setP2PTransferPaused;
+
+function markSendPaused(fileId, peerName, progress = null, label = `waiting for ${peerName}`) {
     const state = activeSends[fileId];
     const persisted = !state ? loadP2PSendResumeState()[fileId] : null;
     if (!state && !persisted) return;
     const pct = progress !== null
         ? progress
         : state
-            ? Math.min(((state.chunkIndex * CHUNK_SIZE) / state.file.size) * 100, 100)
+            ? (state.progress ?? Math.min(((state.chunkIndex * CHUNK_SIZE) / state.file.size) * 100, 100))
             : (persisted.progress ?? 0);
     persistPausedSend(fileId, peerName, pct);
+    setPauseButtonState(fileId, false, null);
     setResumeButtonState(fileId, true, () => {
         const tryResume = async () => {
             let latestState = activeSends[fileId];
@@ -1182,11 +1448,8 @@ function markSendPaused(fileId, peerName, progress = null) {
                     latestState.peerName = resolvedPeer.name || latestState.peerName || peerName;
                     const fileToResume = latestState.file;
                     fileToResume.nickname = fileToResume.nickname || persistedState?.nickname || persistedState?.fileMeta?.nickname || '';
-                    setResumeButtonState(fileId, false, null);
-                    const oldRow = document.getElementById(`item-${fileId}`);
-                    if (oldRow) oldRow.remove();
-                    delete activeSends[fileId];
-                    await sendFile(fileToResume, resolvedPeer.id, fileToResume.nickname || '');
+                    latestState.paused = true;
+                    await resumeSendFile(fileId, resolvedPeer.id);
                     return;
                 }
             }
@@ -1199,21 +1462,26 @@ function markSendPaused(fileId, peerName, progress = null) {
 
             if (!latestState || latestState.aborted || !latestState.file || typeof latestState.file.slice !== 'function') {
                 persistPausedSend(fileId, peerName, pct);
-                updateTransferProgress(fileId, pct, `Paused - waiting for ${peerName}`, '', '');
+                updateTransferProgress(fileId, pct, `Paused - ${label}`, '', '');
                 if (typeof ActivityTracker !== 'undefined') {
                     ActivityTracker.updateTransfer(fileId, {
                         progress: pct,
                         speed: 'Paused',
-                        eta: 'Waiting for reconnect',
+                        eta: label,
                         paused: true,
-                        pausedLabel: `Waiting for ${peerName}`
+                        pausedLabel: label
                     });
                 }
                 return;
             }
             if (!latestPeer || !latestPeer.dc || latestPeer.dc.readyState !== 'open') {
-                updateTransferProgress(fileId, pct, `Paused - waiting for ${peerName}`, '', '');
+                updateTransferProgress(fileId, pct, `Paused - ${label}`, '', '');
                 showToast('Still Waiting', `${peerName} is not connected yet.`, 'info');
+                return;
+            }
+            if (latestState.manualPaused) {
+                if (!sendP2PControl(latestPeer, { type: 'resume-query', fileId })) return;
+                updateTransferProgress(fileId, pct, `Paused - waiting for ${peerName}`, '', '');
                 return;
             }
             latestState.targetId = latestPeer.id || latestState.targetId;
@@ -1253,14 +1521,14 @@ function markSendPaused(fileId, peerName, progress = null) {
                 console.warn('Failed to verify cached P2P send file during pause UI update', e);
             }
         }
-        updateTransferProgress(fileId, pct, `Paused - waiting for ${peerName}`, '', '');
+        updateTransferProgress(fileId, pct, `Paused - ${label}`, '', '');
         if (typeof ActivityTracker !== 'undefined') {
             ActivityTracker.updateTransfer(fileId, {
                 progress: pct,
                 speed: 'Paused',
-                eta: 'Waiting for reconnect',
+                eta: label,
                 paused: true,
-                pausedLabel: `Waiting for ${peerName}`
+                pausedLabel: label
             });
         }
     };
@@ -1270,25 +1538,28 @@ function markSendPaused(fileId, peerName, progress = null) {
 
 
 function sendDestroyRequest() {
-    const peerCount = Object.keys(peers).length;
-    const persistentId = myPersistentId || localStorage.getItem('emit-persistent-id');
-    if (peerCount === 0) {
-        socket.emit('destroy-room', signalingId);
-        showToast('Workspace Wiped', 'Workspace destroyed successfully.', 'success');
-        if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'none';
-        animateVanishAndClear(true).then(() => {
-            if (roomId && typeof ActivityTracker !== 'undefined') {
-                ActivityTracker.handleRoomClose(roomId);
-            } else {
-                performWipe(true);
-            }
-        });
+    if (!socket?.connected) {
+        showToast('Request Failed', 'Reconnect before requesting workspace destruction.', 'error');
         return;
-    } else {
-        window.isDestructionRequester = true;
-        socket.emit('request-destruction', persistentId);
-        showToast('Destruction Requested', `Waiting for all ${peerCount + 1} people to accept...`, 'info');
     }
+    if (!signalingId) {
+        showToast('Request Failed', 'The workspace identity is unavailable. Rejoin before requesting destruction.', 'error');
+        return;
+    }
+    window.isDestructionRequester = true;
+    socket.emit('peer-destroy-request', signalingId, (result) => {
+        if (!result?.ok) {
+            window.isDestructionRequester = false;
+            showToast('Request Failed', result?.error || 'The workspace did not accept the destruction request.', 'error');
+            return;
+        }
+        if (result.destroyed) {
+            showToast('Workspace Wiped', 'Workspace destroyed successfully.', 'success');
+        } else {
+            const peerCount = Object.keys(peers).length;
+            showToast('Destruction Requested', `Waiting for all ${peerCount + 1} people to accept...`, 'info');
+        }
+    });
     if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'none';
 }
 
@@ -1307,30 +1578,17 @@ if (ui.buttons.destroyCancel) {
 if (ui.buttons.destroy) {
     ui.buttons.destroy.onclick = (e) => {
         if (e) e.preventDefault();
-        const peerCount = Object.keys(peers).length;
-        if (peerCount === 0) {
-            socket.emit('destroy-room', signalingId);
-            showToast('Workspace Wiped', 'Workspace destroyed successfully.', 'success');
-            animateVanishAndClear(true).then(() => {
-                if (roomId && typeof ActivityTracker !== 'undefined') {
-                    ActivityTracker.handleRoomClose(roomId);
-                } else {
-                    performWipe(true);
-                }
-            });
-        } else {
-            const textEl = document.getElementById('destroy-request-text');
-            const confirmBtn = document.getElementById('destroy-confirm-btn');
-            if (textEl) {
-                textEl.textContent = "This will initiate a 15-second destruction countdown for ALL peers. Any peer can reject this request.";
-                textEl.style.color = "var(--text-muted)";
-            }
-            if (confirmBtn) {
-                confirmBtn.textContent = "Request Destruction";
-                confirmBtn.onclick = sendDestroyRequest;
-            }
-            if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'flex';
+        const textEl = document.getElementById('destroy-request-text');
+        const confirmBtn = document.getElementById('destroy-confirm-btn');
+        if (textEl) {
+            textEl.textContent = "This will initiate a 15-second destruction countdown for ALL peers. Any peer can reject this request.";
+            textEl.style.color = "var(--text-muted)";
         }
+        if (confirmBtn) {
+            confirmBtn.textContent = "Request Destruction";
+            confirmBtn.onclick = sendDestroyRequest;
+        }
+        if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'flex';
     };
 }
 
@@ -1940,7 +2198,7 @@ socket.on('room-expired', () => {
     }
 });
 
-socket.on('secret-mismatch', () => {
+socket.on('secret-mismatch', (details = {}) => {
     const targetWorkspace = roomId || window._pendingWorkspaceId || (ui.inputs.roomId ? ui.inputs.roomId.value.trim() : '');
     window._pendingWorkspaceId = targetWorkspace;
     const wasAlreadyPrompted = window._secretPromptAttempted || false;
@@ -1956,7 +2214,10 @@ socket.on('secret-mismatch', () => {
     updateConnectionStatus('disconnected');
     
     if (wasAlreadyPrompted) {
-        showToast('Incorrect Passcode', 'The secret word for this workspace is incorrect. Please try again.', 'error');
+        const remaining = Number.isFinite(details?.attemptsRemaining)
+            ? ` ${details.attemptsRemaining} attempts remaining.`
+            : '';
+        showToast('Incorrect Passcode', `The secret word for this workspace is incorrect. Please try again.${remaining}`, 'error');
     } else {
         showToast('Passcode Required', 'This workspace is protected by a secret passcode. Please enter it to join.', 'error');
     }
@@ -1970,6 +2231,24 @@ socket.on('secret-mismatch', () => {
     }
 });
 
+socket.on('passcode-lockout', (details = {}) => {
+    const seconds = Math.max(1, Number(details?.retryAfterSeconds) || 900);
+    const minutes = Math.max(1, Math.ceil(seconds / 60));
+    showToast(
+        'Too Many Attempts',
+        `This workspace is temporarily locked from this device for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+        'error'
+    );
+    window._secretPromptAttempted = true;
+    if (typeof ui !== 'undefined' && ui.panels.secretPromptModal) {
+        ui.panels.secretPromptModal.style.display = 'none';
+    }
+    pendingJoinState = null;
+    roomId = null;
+    signalingId = null;
+    syncDebugState();
+});
+
 socket.on('chat-history', (history) => {
     history.forEach(msg => {
         if (msg.text == null || msg.text === '') return;
@@ -1978,31 +2257,15 @@ socket.on('chat-history', (history) => {
 });
 
 socket.on('destruction-requested', (requesterName, reqPersistentId) => {
-    const myId = myPersistentId || localStorage.getItem('emit-persistent-id');
-    if ((reqPersistentId && myId && reqPersistentId === myId) || window.isDestructionRequester) {
-        window.isDestructionRequester = true;
-        return; // Don't show the modal to the requester
-    }
     const modal = document.getElementById('destruction-request-modal');
     const nameSpan = document.getElementById('destruction-requester-name');
     const countdownText = document.getElementById('destruction-request-countdown');
     if (!modal) return;
 
     if (nameSpan) nameSpan.textContent = requesterName;
+    if (countdownText) countdownText.textContent = 'Waiting for votes';
     modal.style.display = 'flex';
     renderDestructionVoteLists([], []);
-
-    let timeLeft = 15;
-    if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
-    window.destructionRequestInterval = setInterval(() => {
-        timeLeft--;
-        if (countdownText) countdownText.textContent = timeLeft;
-        if (timeLeft <= 0) {
-            clearInterval(window.destructionRequestInterval);
-            window.destructionRequestInterval = null;
-            modal.style.display = 'none';
-        }
-    }, 1000);
 
     const rejectBtn = document.getElementById('destruction-reject-btn');
     const acceptBtn = document.getElementById('destruction-accept-btn');
@@ -2062,9 +2325,6 @@ function renderDestructionVoteLists(acceptedNames = [], pendingNames = []) {
 }
 
 socket.on('destruction-vote-update', ({ accepted = 0, required = 0, requesterName = 'A participant', acceptedNames = [], pendingNames = [] } = {}) => {
-    if (window.isDestructionRequester) {
-        return; // Don't show the modal to the requester
-    }
     const modal = document.getElementById('destruction-request-modal');
     const countdownText = document.getElementById('destruction-request-countdown');
     const nameSpan = document.getElementById('destruction-requester-name');
@@ -2849,6 +3109,7 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
     if (typeof onDone === 'function') {
         state.onDone = onDone;
     }
+    setPauseButtonState(fileId, !state.paused, () => setP2PTransferPaused(fileId, true));
 
     const cancelBtn = document.getElementById(`cancel-transfer-${fileId}`);
     if (cancelBtn) {
@@ -2868,7 +3129,10 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
 
     let sendStats = { lastTime: Date.now(), lastBytes: (state.chunkIndex || 0) * CHUNK_SIZE };
     let pipeline = [];
+    state.pipeline = pipeline;
     const MAX_PIPELINE = 16;
+    let isSending = false;
+    let restartRequested = false;
 
     if (activePeer.dc) {
         activePeer.dc.bufferedAmountLowThreshold = 256 * 1024;
@@ -2879,8 +3143,19 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
         if (!s || s.paused || s.aborted) return;
         const totalChunks = Math.ceil(s.file.size / CHUNK_SIZE);
 
-        while (pipeline.length < MAX_PIPELINE && s.chunkIndex < totalChunks) {
-            const idx = s.chunkIndex++;
+        while (pipeline.length < MAX_PIPELINE) {
+            let idx = null;
+            if (Array.isArray(s.resumeChunkQueue)) {
+                if (s.resumeChunkQueue.length) {
+                    idx = s.resumeChunkQueue.shift();
+                } else {
+                    s.resumeChunkQueue = null;
+                }
+            }
+            if (idx === null && s.chunkIndex < totalChunks) {
+                idx = s.chunkIndex++;
+            }
+            if (idx === null) break;
             const start = idx * CHUNK_SIZE;
             const end = Math.min(start + CHUNK_SIZE, s.file.size);
             const blobChunk = s.file.slice(start, end);
@@ -2889,13 +3164,74 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
         }
     };
 
+    const finishSend = () => {
+        const finalPeer = getPeer();
+        if (finalPeer?.dc?.readyState === 'open') {
+            finalPeer.dc.send(JSON.stringify({ type: 'file-done', id: fileId }));
+        }
+        setPauseButtonState(fileId, false, null);
+        setResumeButtonState(fileId, false, null);
+        clearPersistedPausedSend(fileId);
+        clearCachedP2PSendFile(fileId).catch(() => { });
+        updateTransferProgress(fileId, 100, `Sent to ${finalPeer?.name || activePeer.name}`, '', '');
+        const downloadBtn = document.getElementById(`download-btn-${fileId}`);
+        if (downloadBtn && state.file) {
+            const url = URL.createObjectURL(state.file);
+            downloadBtn.href = url;
+            downloadBtn.download = state.file.name;
+            downloadBtn.style.pointerEvents = 'auto';
+            downloadBtn.style.opacity = '1';
+            downloadBtn.onclick = (e) => {
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = state.file.name;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                e.preventDefault();
+            };
+        }
+        if (typeof ActivityTracker !== 'undefined') {
+            ActivityTracker.updateTransfer(fileId, {
+                progress: 100,
+                speed: '',
+                eta: '',
+                paused: false,
+                pausedLabel: '',
+                direction: 'upload',
+                roomId: roomId || null,
+                name: state.file.name,
+                nickname: state.file.nickname || '',
+                size: state.file.size
+            });
+        }
+        const completionCallback = state.onDone;
+        delete activeSends[fileId];
+        if (typeof completionCallback === 'function') completionCallback();
+    };
+
     const sendNextChunk = async () => {
+        if (isSending) {
+            restartRequested = true;
+            return;
+        }
+        isSending = true;
         try {
             const s = activeSends[fileId];
             if (!s || s.paused || s.aborted) return;
             const totalChunks = Math.ceil(s.file.size / CHUNK_SIZE);
+            if (!s.requiredChunkIndexes) {
+                s.requiredChunkIndexes = new Set();
+                for (let index = Math.max(0, s.chunkIndex || 0); index < totalChunks; index++) {
+                    s.requiredChunkIndexes.add(index);
+                }
+            }
 
             await pumpPipeline();
+            if (s.requiredChunkIndexes.size === 0) {
+                finishSend();
+                return;
+            }
 
             while (pipeline.length > 0) {
                 const currentState = activeSends[fileId];
@@ -2950,6 +3286,7 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
                         setTimeout(check, 4);
                     });
                 }
+                if (currentState.paused || currentState.aborted) return;
 
                 const nextChunk = await pipeline.shift();
                 if (!nextChunk) {
@@ -2980,8 +3317,10 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
                     dataToSend = combined;
                 }
 
+                if (currentState.paused || currentState.aborted) return;
                 activePeer.dc.send(JSON.stringify({ type: 'chunk-header', fileId, chunkIndex: idx }));
                 activePeer.dc.send(dataToSend);
+                currentState.requiredChunkIndexes.delete(idx);
                 await pumpPipeline();
 
                 if (idx % 64 === 0) {
@@ -2990,13 +3329,15 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
 
                 const now = Date.now();
                 const elapsed = (now - sendStats.lastTime) / 1000;
-                if (elapsed >= 0.5 || idx + 1 === totalChunks) {
-                    const bytesDone = (idx + 1) * CHUNK_SIZE;
-                    const progressPct = Math.min((bytesDone / state.file.size) * 100, 100);
+                const sentCount = totalChunks - currentState.requiredChunkIndexes.size;
+                const bytesDone = Math.min(sentCount * CHUNK_SIZE, state.file.size);
+                const progressPct = Math.min((bytesDone / state.file.size) * 100, 100);
+                currentState.progress = progressPct;
+                if (elapsed >= 0.5 || currentState.requiredChunkIndexes.size === 0) {
                     const speed = (bytesDone - sendStats.lastBytes) / elapsed;
                     const remaining = state.file.size - bytesDone;
                     updateTransferProgress(fileId, progressPct, `Sending to ${activePeer.name}`, formatSpeed(speed), formatETA(remaining / speed), speed);
-                    setResumeButtonState(fileId, false, null);
+                    setPauseButtonState(fileId, true, () => setP2PTransferPaused(fileId, true));
                     persistPausedSend(fileId, activePeer.name, progressPct);
                     if (typeof ActivityTracker !== 'undefined') {
                         ActivityTracker.updateTransfer(fileId, {
@@ -3010,57 +3351,40 @@ function setupP2PSendLoop(fileId, targetId, activePeer, onDone) {
                     sendStats.lastBytes = bytesDone;
                 }
 
-                if (idx + 1 === totalChunks) {
-                    const finalPeer = getPeer();
-                    if (finalPeer && finalPeer.dc && finalPeer.dc.readyState === 'open') {
-                        finalPeer.dc.send(JSON.stringify({ type: 'file-done', id: fileId }));
-                    }
-                    setResumeButtonState(fileId, false, null);
-                    clearPersistedPausedSend(fileId);
-                    clearCachedP2PSendFile(fileId).catch(() => { });
-                    updateTransferProgress(fileId, 100, `Sent to ${activePeer.name}`, '', '');
-                    const downloadBtn = document.getElementById(`download-btn-${fileId}`);
-                    if (downloadBtn && state.file) {
-                        const url = URL.createObjectURL(state.file);
-                        downloadBtn.href = url;
-                        downloadBtn.download = state.file.name;
-                        downloadBtn.style.pointerEvents = 'auto';
-                        downloadBtn.style.opacity = '1';
-                        downloadBtn.onclick = (e) => {
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = state.file.name;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                            e.preventDefault();
-                        };
-                    }
-                    if (typeof ActivityTracker !== 'undefined') {
-                        ActivityTracker.updateTransfer(fileId, {
-                            progress: 100,
-                            speed: '',
-                            eta: '',
-                            paused: false,
-                            pausedLabel: '',
-                            direction: 'upload',
-                            roomId: roomId || null,
-                            name: state.file.name,
-                            nickname: state.file.nickname || '',
-                            size: state.file.size
-                        });
-                    }
-                    const completionCallback = state.onDone;
-                    delete activeSends[fileId];
-                    if (typeof completionCallback === 'function') completionCallback();
+                if (currentState.requiredChunkIndexes.size === 0) {
+                    finishSend();
                     return;
                 }
             }
         } catch (err) {
+            const failedPeer = getPeer();
+            const dataChannelOpen = failedPeer?.dc?.readyState === 'open';
             console.error('Send Error:', err);
-            updateTransferProgress(fileId, 0, `FAILED: ${err.message}`, '', '');
-            persistPausedSend(fileId, getPeer()?.name || activePeer.name, Math.min((((activeSends[fileId]?.chunkIndex || 0) * CHUNK_SIZE) / state.file.size) * 100, 100));
+            const failedState = activeSends[fileId];
+            if (failedState && !failedState.aborted) {
+                failedState.paused = true;
+                failedState.manualPaused = false;
+                markSendPaused(
+                    fileId,
+                    failedPeer?.name || activePeer.name,
+                    failedState.progress ?? null,
+                    dataChannelOpen ? 'transfer error' : 'waiting for connection'
+                );
+                showToast(
+                    'Transfer Paused',
+                    dataChannelOpen
+                        ? 'Sending failed while the peer data channel was still open. Check the browser console for details.'
+                        : `The data connection to ${failedPeer?.name || 'peer'} was interrupted. Resume when it is available.`,
+                    'warning'
+                );
+            }
             if (typeof state.onDone === 'function') state.onDone();
+        } finally {
+            isSending = false;
+            if (restartRequested) {
+                restartRequested = false;
+                setTimeout(sendNextChunk, 0);
+            }
         }
     };
 
@@ -3114,6 +3438,10 @@ async function resumeSendFile(fileId, targetId) {
         markSendPaused(fileId, peer?.name || state.peerName || 'peer', 0);
         return;
     }
+    state.paused = true;
+    if (typeof state.resumeLoop !== 'function') {
+        setupP2PSendLoop(fileId, targetId, peer, state.onDone);
+    }
 
     const rawMeta = {
         type: 'file-meta',
@@ -3123,7 +3451,8 @@ async function resumeSendFile(fileId, targetId) {
         size: state.file.size,
         mime: state.file.type,
         totalChunks: Math.ceil(state.file.size / CHUNK_SIZE),
-        nickname: state.file.nickname || ''
+        nickname: state.file.nickname || '',
+        resumeTransfer: true
     };
     const metaEnvelope = await encryptMeta(rawMeta, peer.ecdhKey);
     try {
@@ -3138,14 +3467,7 @@ async function resumeSendFile(fileId, targetId) {
         state.targetId = targetId;
         state.peerName = peer.name || state.peerName;
         state.waitingForOpen = false;
-        state.paused = false;
-        persistPausedSend(fileId, state.peerName || peer.name || 'peer');
-        if (typeof state.resumeLoop !== 'function') {
-            setupP2PSendLoop(fileId, targetId, peer, state.onDone);
-        }
-        if (typeof state.resumeLoop === 'function') {
-            state.resumeLoop();
-        }
+        markSendPaused(fileId, state.peerName || peer.name || 'peer', state.progress ?? null, 'waiting for receiver');
     } catch (err) {
         resolvePendingFileStorageAck(fileId, { error: 'Could not send file metadata.' });
         console.error('Failed to send resume file-meta', err);
@@ -3251,6 +3573,23 @@ function setupDataChannel(channel, targetId) {
                                     });
                                 }
                             }
+                            activeReceives[meta.id].senderId = targetId;
+                            if ((persistedState?.storageKind === 'opfs' || persistedState?.storageKind === 'picker')
+                                && Array.isArray(persistedState.receivedChunks)) {
+                                receivedChunks[meta.id] = new Set(persistedState.receivedChunks.filter(index =>
+                                    Number.isSafeInteger(index) && index >= 0 && index < meta.totalChunks
+                                ));
+                            } else if (persistedState && !receivedChunks[meta.id]?.size) {
+                                try {
+                                    if (!await restorePersistedReceiveChunks(meta)) {
+                                        clearPersistedPartialReceive(meta.id);
+                                    }
+                                } catch (err) {
+                                    console.error('Could not restore received chunks:', err);
+                                    clearPersistedPartialReceive(meta.id);
+                                    showToast('Resume Unavailable', 'Saved receive progress could not be read. The transfer will restart.', 'warning');
+                                }
+                            }
                             if (!activeReceives[meta.id].storageReady) {
                                 try {
                                     if (!directStreamHandles[meta.id]) {
@@ -3262,50 +3601,35 @@ function setupDataChannel(channel, targetId) {
                                     respondToFileStorageRequest(peer, 'file-storage-error', meta.id, err.message);
                                     updateTransferProgress(meta.id, 0, 'Save destination unavailable', '', '');
                                     delete activeReceives[meta.id];
+                                    console.error('Could not prepare receive storage:', err);
+                                    showToast('Save Destination Unavailable', err.message || 'The selected storage could not be opened.', 'error');
                                     continue;
                                 }
                             }
-                            if (persistedState && persistedState.receivedChunks && persistedState.receivedChunks.length > 0) {
-                                receivedChunks[meta.id] = new Set(persistedState.receivedChunks);
-                                auditLog(`Partial file detected for ${meta.name}, waiting for sender to resume.`);
-                                showReceivePausedState(meta, peer);
-                                if (peer.currentSpeedStats) {
-                                    peer.currentSpeedStats.lastTime = Date.now();
-                                    peer.currentSpeedStats.lastBytes = Math.min((receivedChunks[meta.id].size) * CHUNK_SIZE, meta.size);
-                                }
-                                if (peer.dc && peer.dc.readyState === 'open') {
-                                    peer.dc.send(JSON.stringify({
-                                        type: 'resume-request',
-                                        fileId: meta.id,
-                                        receivedChunks: Array.from(receivedChunks[meta.id]).sort((a, b) => a - b)
-                                    }));
-                                }
-                            }
                             const savedProgress = getSavedReceiveProgress(meta);
-                            if (savedProgress !== null) {
-                                updateTransferProgress(meta.id, savedProgress, `Resuming from ${peer.name}`, '', '');
+                            if (savedProgress !== null || meta.resumeTransfer) {
+                                auditLog(`Partial file detected for ${meta.name}, resuming from saved chunks.`);
+                                setResumeButtonState(meta.id, false, null);
+                                updateTransferProgress(meta.id, savedProgress || 0, `Resuming from ${peer.name}`, '', '');
+                                setPauseButtonState(meta.id, true, () => setP2PTransferPaused(meta.id, true));
                                 if (typeof ActivityTracker !== 'undefined') {
                                     ActivityTracker.updateTransfer(meta.id, {
-                                        progress: savedProgress,
+                                        progress: savedProgress || 0,
                                         speed: 'Resuming',
                                         eta: 'Catching up',
                                         paused: false,
                                         pausedLabel: ''
                                     });
                                 }
-                                if (peer.currentSpeedStats) {
-                                    peer.currentSpeedStats.lastTime = Date.now();
-                                    peer.currentSpeedStats.lastBytes = Math.min(((receivedChunks[meta.id] || new Set()).size) * CHUNK_SIZE, meta.size);
-                                }
-                                if (peer.dc && peer.dc.readyState === 'open') {
-                                    peer.dc.send(JSON.stringify({
-                                        type: 'resume-request',
-                                        fileId: meta.id,
-                                        receivedChunks: Array.from(receivedChunks[meta.id] || []).sort((a, b) => a - b)
-                                    }));
-                                }
+                                sendP2PControl(peer, {
+                                    type: 'resume-request',
+                                    fileId: meta.id,
+                                    receivedChunks: Array.from(receivedChunks[meta.id] || []).sort((a, b) => a - b)
+                                });
                             } else {
+                                setResumeButtonState(meta.id, false, null);
                                 updateTransferProgress(meta.id, 0, `From ${peer.name}`, '0 B/s', '--:--');
+                                setPauseButtonState(meta.id, true, () => setP2PTransferPaused(meta.id, true));
                             }
                             const cancelBtn = document.getElementById(`cancel-transfer-${meta.id}`);
                             if (cancelBtn) {
@@ -3362,6 +3686,49 @@ function setupDataChannel(channel, targetId) {
                             updateTransferProgress(disturbedId, Math.min((((receivedChunks[disturbedId] || new Set()).size * CHUNK_SIZE) / disturbedMeta.size) * 100, 100), `Paused - ${msg.message || `waiting for ${peer.name}`}`, '', '');
                             showToast('Transfer Paused', `${disturbedMeta.originalName || disturbedMeta.name} got interrupted.`, 'warning');
                         }
+                    } else if (msg.type === 'transfer-pause') {
+                        const pausedSend = activeSends[msg.fileId];
+                        const pausedReceive = activeReceives[msg.fileId];
+                        if (pausedSend) {
+                            pausedSend.paused = true;
+                            pausedSend.manualPaused = true;
+                            markSendPaused(msg.fileId, peer.name || 'peer', pausedSend.progress ?? null, 'paused by the receiver');
+                            if (typeof ActivityTracker !== 'undefined') {
+                                ActivityTracker.updateTransfer(msg.fileId, {
+                                    paused: true,
+                                    pausedLabel: 'Paused by the receiver'
+                                });
+                            }
+                        }
+                        if (pausedReceive) {
+                            pausedReceive.paused = true;
+                            showReceivePausedState(pausedReceive, peer, 'paused by the sender');
+                            const stream = directStreamHandles[msg.fileId];
+                            if (stream) {
+                                flushDirectStreamBuffer(msg.fileId);
+                                await stream.writeQueue;
+                                if (stream.error) {
+                                    await failDirectReceive(msg.fileId, peer, stream);
+                                    continue;
+                                }
+                                try {
+                                    await commitDirectStreamForResume(msg.fileId);
+                                } catch (err) {
+                                    await failDirectReceive(msg.fileId, peer, stream);
+                                    continue;
+                                }
+                            }
+                            persistPartialReceive(msg.fileId);
+                        }
+                    } else if (msg.type === 'resume-query') {
+                        const resumeMeta = activeReceives[msg.fileId];
+                        if (resumeMeta) {
+                            sendP2PControl(peer, {
+                                type: 'resume-request',
+                                fileId: msg.fileId,
+                                receivedChunks: Array.from(receivedChunks[msg.fileId] || []).sort((a, b) => a - b)
+                            });
+                        }
                     } else if (msg.type === 'chat-envelope') {
                         const peerName = (peers[targetId] && peers[targetId].name) || 'Peer';
                         try {
@@ -3389,19 +3756,46 @@ function setupDataChannel(channel, targetId) {
                             console.error('Chat decryption failed', err);
                         }
                     } else if (msg.type === 'resume-request') {
-                        const { fileId, receivedChunks: peerReceived } = msg;
+                        const { fileId } = msg;
+                        const peerReceived = Array.isArray(msg.receivedChunks) ? msg.receivedChunks : [];
                         if (activeSends[fileId]) {
-                            auditLog(`Resuming transfer for ${fileId} from chunk ${peerReceived.length}`);
-                            activeSends[fileId].targetId = targetId;
-                            activeSends[fileId].peerName = peer.name || activeSends[fileId].peerName;
-                            activeSends[fileId].chunkIndex = Math.max(...peerReceived, -1) + 1;
-                            activeSends[fileId].paused = false;
-                            activeSends[fileId].waitingForOpen = false;
+                            const sendState = activeSends[fileId];
+                            if (!sendState.file || typeof sendState.file.slice !== 'function') {
+                                markSendPaused(fileId, peer.name || sendState.peerName || 'peer', 0);
+                                continue;
+                            }
+                            const totalChunks = Math.ceil(sendState.file.size / CHUNK_SIZE);
+                            const received = new Set(peerReceived.filter(index =>
+                                Number.isSafeInteger(index) && index >= 0 && index < totalChunks
+                            ));
+                            const missing = [];
+                            for (let index = 0; index < totalChunks; index++) {
+                                if (!received.has(index)) missing.push(index);
+                            }
+                            auditLog(`Resuming transfer for ${fileId} with ${missing.length} chunks remaining`);
+                            sendState.targetId = targetId;
+                            sendState.peerName = peer.name || sendState.peerName;
+                            sendState.chunkIndex = totalChunks;
+                            sendState.resumeChunkQueue = missing;
+                            sendState.requiredChunkIndexes = new Set(missing);
+                            if (Array.isArray(sendState.pipeline)) sendState.pipeline.length = 0;
+                            sendState.manualPaused = false;
+                            sendState.paused = false;
+                            sendState.waitingForOpen = false;
+                            sendState.progress = totalChunks
+                                ? Math.round(((totalChunks - missing.length) / totalChunks) * 100)
+                                : 100;
                             clearPersistedPausedSend(fileId);
+                            setResumeButtonState(fileId, false, null);
+                            setPauseButtonState(fileId, true, () => setP2PTransferPaused(fileId, true));
+                            updateTransferProgress(fileId, sendState.progress, `Resuming to ${peer.name}`, '', '');
                             if (typeof ActivityTracker !== 'undefined') {
                                 ActivityTracker.updateTransfer(fileId, {
                                     paused: false,
-                                    pausedLabel: ''
+                                    pausedLabel: '',
+                                    progress: sendState.progress,
+                                    speed: 'Resuming',
+                                    eta: 'Catching up'
                                 });
                             }
                             setP2PTransferResuming(fileId, true);
@@ -3442,9 +3836,24 @@ function setupDataChannel(channel, targetId) {
                     } else {
                         if (!receiveBuffer[fileId]) receiveBuffer[fileId] = [];
                         receiveBuffer[fileId][chunkIndex] = chunkData;
+                        if (!meta.resumeStorageFailed) {
+                            try {
+                                await persistP2PReceiveChunk(fileId, chunkIndex, chunkData);
+                            } catch (err) {
+                                meta.resumeStorageFailed = true;
+                                clearPersistedPartialReceive(fileId);
+                                clearPersistedP2PReceiveChunks(fileId).catch((clearError) => {
+                                    console.warn('Could not clear incomplete received chunks:', clearError);
+                                });
+                                console.error('Could not persist received chunk:', err);
+                                showToast('Resume Unavailable', 'This transfer can continue, but its progress cannot be saved for a later resume.', 'warning');
+                            }
+                        }
                     }
                     receivedChunks[fileId].add(chunkIndex);
-                    if (receivedChunks[fileId].size % RECEIVE_PERSIST_EVERY_CHUNKS === 0 || receivedChunks[fileId].size === meta.totalChunks) {
+                    if (receivedChunks[fileId].size === 1
+                        || receivedChunks[fileId].size % RECEIVE_PERSIST_EVERY_CHUNKS === 0
+                        || receivedChunks[fileId].size === meta.totalChunks) {
                         if (stream) {
                             flushDirectStreamBuffer(fileId);
                             await stream.writeQueue;
@@ -3452,10 +3861,17 @@ function setupDataChannel(channel, targetId) {
                                 await failDirectReceive(fileId, peer, stream);
                                 continue;
                             }
+                            try {
+                                await commitDirectStreamForResume(fileId);
+                            } catch (err) {
+                                await failDirectReceive(fileId, peer, stream);
+                                continue;
+                            }
                         }
                         persistPartialReceive(fileId);
                     }
                     setResumeButtonState(fileId, false, null);
+                    setPauseButtonState(fileId, true, () => setP2PTransferPaused(fileId, true));
                     const receivedBytes = Math.min((receivedChunks[fileId].size) * CHUNK_SIZE, meta.size);
                     const now = Date.now();
                     const speedStats = peer.currentSpeedStats;
@@ -3707,7 +4123,7 @@ window.resumeHostedDrop = async function (files, token) {
 
         progressSection.innerHTML = `
             <div class="hosted-progress-card">
-                <div class="hosted-modal-eyebrow"><i class="fa-solid fa-lock"></i> Resuming Upload</div>
+                <div class="hosted-modal-eyebrow"><i class="fa-solid fa-lock"></i> <span id="drop-progress-label">Resuming upload...</span></div>
                 <div class="hosted-progress-ring-wrap">
                     <svg viewBox="0 0 36 36" class="hosted-progress-ring-svg" aria-hidden="true">
                         <path class="ring-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke-width="2"></path>
@@ -3722,22 +4138,20 @@ window.resumeHostedDrop = async function (files, token) {
         const freshPctDisplay = document.getElementById('drop-progress-pct-display');
         const freshRing = document.getElementById('portal-progress-ring');
         const freshFileDisplay = document.getElementById('drop-progress-filename-display');
-
-        const isCollection = JSON.parse(localStorage.getItem('emit-active-hosted-filenames') || '[]').length > 1;
+        const freshProgressLabel = document.getElementById('drop-progress-label');
 
         let fileToUpload = resumeFiles[0];
-        if (isCollection) {
-            if (freshFileDisplay) freshFileDisplay.textContent = 'Re-bundling for Resume...';
-            const zip = new JSZip();
-            for (const f of Array.from(resumeFiles)) zip.file(f.name, f);
-            fileToUpload = await zip.generateAsync({ type: 'blob' });
-        }
 
-        const result = await window.hostedDrop(fileToUpload, (phase, pct) => {
+        const result = await window.hostedDrop(fileToUpload, (phase, pct, details) => {
             const roundedPct = Math.round(pct);
             if (freshPctDisplay) freshPctDisplay.textContent = roundedPct + '%';
             if (freshRing) freshRing.setAttribute('stroke-dasharray', `${roundedPct}, 100`);
             if (freshFileDisplay) freshFileDisplay.textContent = phase === 'resuming' ? 'Catching up with server...' : (fileToUpload.name || 'Bundle');
+            if (freshProgressLabel) {
+                freshProgressLabel.textContent = phase === 'encrypting'
+                    ? `Encrypting chunk ${details.currentChunk} of ${details.totalChunks}...`
+                    : phase === 'uploading' ? 'Uploading securely...' : 'Resuming upload...';
+            }
             const barFill = document.getElementById('portal-progress-bar-fill');
             if (barFill) barFill.style.width = roundedPct + '%';
             if (typeof ActivityTracker !== 'undefined') ActivityTracker.updateHostedLinkProgress(token, pct);
@@ -3768,6 +4182,53 @@ window.resumeHostedDrop = async function (files, token) {
         if (errDisplay) errDisplay.textContent = 'Resume Failed: ' + e.message;
         if (waitBtn) waitBtn.disabled = false;
     }
+};
+
+window.resumeHostedUploadFromActivity = async function (token) {
+    const resumeState = window.loadHostedResumeState?.(token);
+    if (!resumeState || !Array.isArray(resumeState.chunks) || resumeState.chunks.length === 0) {
+        showToast('Resume Unavailable', 'No saved hosted-upload progress was found.', 'warning');
+        return false;
+    }
+
+    let cachedBlob;
+    try {
+        cachedBlob = await window.getCachedHostedFile(token);
+    } catch (error) {
+        console.error('Could not read the cached hosted upload:', error);
+        showToast('Resume Failed', error.message || 'The cached upload could not be opened.', 'error');
+        return false;
+    }
+    if (!cachedBlob) {
+        showToast('Original File Missing', 'The saved source file is no longer available in this browser.', 'warning');
+        return false;
+    }
+    if (typeof window.resumeHostedDrop !== 'function') {
+        showToast('Resume Unavailable', 'Hosted upload resume is not available on this page.', 'warning');
+        return false;
+    }
+
+    const file = cachedBlob instanceof File
+        ? cachedBlob
+        : new File([cachedBlob], resumeState.fileName || 'upload', {
+            type: cachedBlob.type || 'application/octet-stream'
+        });
+    const modal = document.getElementById('drop-modal');
+    if (!modal) {
+        showToast('Resume Failed', 'The hosted upload window could not be opened.', 'error');
+        return false;
+    }
+
+    const activeToken = localStorage.getItem('emit-active-hosted-token');
+    localStorage.setItem('emit-active-hosted-token', token);
+    localStorage.setItem('emit-active-hosted-state', 'active');
+    if (activeToken !== token) {
+        localStorage.setItem('emit-active-hosted-filenames', JSON.stringify([file.name]));
+    }
+    modal.style.display = 'flex';
+    if (typeof ActivityTracker !== 'undefined') ActivityTracker.setHostedLinkResuming(token, true);
+    await window.resumeHostedDrop([file], token);
+    return true;
 };
 
 const dropModalClose = document.getElementById('drop-modal-close');
@@ -3988,6 +4449,9 @@ async function finalizeDownload(fileId) {
             delete receivedChunks[fileId];
             delete activeReceives[fileId];
             clearPersistedPartialReceive(fileId);
+            clearPersistedP2PReceiveHandle(fileId).catch((err) => {
+                console.warn('Could not clear failed receive destination:', err);
+            });
             updateTransferProgress(fileId, 0, 'Save Failed', '', '');
             showToast('Direct-to-Disk Failed', closeErr.message || 'The received file could not be saved.', 'error');
             return;
@@ -4076,6 +4540,7 @@ async function finalizeDownload(fileId) {
 
     const downloadBtn = document.getElementById(`download-btn-${fileId}`);
     if (downloadBtn) {
+        downloadBtn.style.display = 'inline-flex';
         if (isDirectStream) {
             downloadBtn.removeAttribute('href');
             downloadBtn.textContent = 'Saved to Disk';
@@ -4205,6 +4670,12 @@ async function finalizeDownload(fileId) {
 
     setResumeButtonState(fileId, false, null);
     clearPersistedPartialReceive(fileId);
+    clearPersistedP2PReceiveChunks(fileId).catch((err) => {
+        console.warn('Could not clear completed received chunks:', err);
+    });
+    clearPersistedP2PReceiveHandle(fileId).catch((err) => {
+        console.warn('Could not clear completed receive destination:', err);
+    });
     delete receiveBuffer[fileId];
     delete receivedChunks[fileId];
     delete activeReceives[fileId];
@@ -4752,6 +5223,8 @@ window.restoreHostedTransferUI = async function (token, state) {
 const DB_NAME = 'EmitHostedCacheV2';
 const STORE_NAME = 'files';
 const P2P_SEND_CACHE_STORE = 'p2p-send-files';
+const P2P_RECEIVE_CHUNK_STORE = 'p2p-receive-chunks';
+const P2P_RECEIVE_HANDLE_STORE = 'p2p-receive-handles';
 
 async function getDB() {
     return new Promise((resolve, reject) => {
@@ -4763,6 +5236,12 @@ async function getDB() {
             }
             if (!db.objectStoreNames.contains(P2P_SEND_CACHE_STORE)) {
                 db.createObjectStore(P2P_SEND_CACHE_STORE);
+            }
+            if (!db.objectStoreNames.contains(P2P_RECEIVE_CHUNK_STORE)) {
+                db.createObjectStore(P2P_RECEIVE_CHUNK_STORE);
+            }
+            if (!db.objectStoreNames.contains(P2P_RECEIVE_HANDLE_STORE)) {
+                db.createObjectStore(P2P_RECEIVE_HANDLE_STORE);
             }
         };
         request.onsuccess = () => resolve(request.result);
@@ -4786,6 +5265,12 @@ async function ensureDBStore(storeName) {
             }
             if (!upgradeDb.objectStoreNames.contains(P2P_SEND_CACHE_STORE)) {
                 upgradeDb.createObjectStore(P2P_SEND_CACHE_STORE);
+            }
+            if (!upgradeDb.objectStoreNames.contains(P2P_RECEIVE_CHUNK_STORE)) {
+                upgradeDb.createObjectStore(P2P_RECEIVE_CHUNK_STORE);
+            }
+            if (!upgradeDb.objectStoreNames.contains(P2P_RECEIVE_HANDLE_STORE)) {
+                upgradeDb.createObjectStore(P2P_RECEIVE_HANDLE_STORE);
             }
         };
         request.onsuccess = () => resolve(request.result);
@@ -4833,6 +5318,141 @@ async function clearCachedP2PSendFile(fileId) {
     const db = await ensureDBStore(P2P_SEND_CACHE_STORE);
     const tx = db.transaction(P2P_SEND_CACHE_STORE, 'readwrite');
     tx.objectStore(P2P_SEND_CACHE_STORE).delete(fileId);
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => {
+            db.close();
+            resolve();
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+    });
+}
+
+async function persistP2PReceiveChunk(fileId, chunkIndex, chunkData) {
+    const db = await ensureDBStore(P2P_RECEIVE_CHUNK_STORE);
+    const tx = db.transaction(P2P_RECEIVE_CHUNK_STORE, 'readwrite');
+    const value = chunkData instanceof Uint8Array
+        ? chunkData.slice().buffer
+        : chunkData.slice(0);
+    tx.objectStore(P2P_RECEIVE_CHUNK_STORE).put(value, [fileId, chunkIndex]);
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => {
+            db.close();
+            resolve();
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+    });
+}
+
+async function getPersistedP2PReceiveChunks(fileId) {
+    const db = await ensureDBStore(P2P_RECEIVE_CHUNK_STORE);
+    const tx = db.transaction(P2P_RECEIVE_CHUNK_STORE, 'readonly');
+    const range = IDBKeyRange.bound([fileId, 0], [fileId, Number.MAX_SAFE_INTEGER]);
+    const request = tx.objectStore(P2P_RECEIVE_CHUNK_STORE).openCursor(range);
+    const chunks = new Map();
+    return new Promise((resolve, reject) => {
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            chunks.set(cursor.key[1], cursor.value);
+            cursor.continue();
+        };
+        tx.oncomplete = () => {
+            db.close();
+            resolve(chunks);
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+        request.onerror = () => {
+            db.close();
+            reject(request.error);
+        };
+    });
+}
+
+async function clearPersistedP2PReceiveChunks(fileId) {
+    const db = await ensureDBStore(P2P_RECEIVE_CHUNK_STORE);
+    const tx = db.transaction(P2P_RECEIVE_CHUNK_STORE, 'readwrite');
+    const range = IDBKeyRange.bound([fileId, 0], [fileId, Number.MAX_SAFE_INTEGER]);
+    const request = tx.objectStore(P2P_RECEIVE_CHUNK_STORE).openCursor(range);
+    request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+    };
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => {
+            db.close();
+            resolve();
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+        request.onerror = () => {
+            db.close();
+            reject(request.error);
+        };
+    });
+}
+
+async function savePersistedP2PReceiveHandle(fileId, handle) {
+    const db = await ensureDBStore(P2P_RECEIVE_HANDLE_STORE);
+    const tx = db.transaction(P2P_RECEIVE_HANDLE_STORE, 'readwrite');
+    try {
+        tx.objectStore(P2P_RECEIVE_HANDLE_STORE).put(handle, fileId);
+    } catch (err) {
+        db.close();
+        throw err;
+    }
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => {
+            db.close();
+            resolve();
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+    });
+}
+
+async function getPersistedP2PReceiveHandle(fileId) {
+    const db = await ensureDBStore(P2P_RECEIVE_HANDLE_STORE);
+    const tx = db.transaction(P2P_RECEIVE_HANDLE_STORE, 'readonly');
+    const request = tx.objectStore(P2P_RECEIVE_HANDLE_STORE).get(fileId);
+    return new Promise((resolve, reject) => {
+        let handle = null;
+        request.onsuccess = () => {
+            handle = request.result || null;
+        };
+        request.onerror = () => {
+            db.close();
+            reject(request.error);
+        };
+        tx.oncomplete = () => {
+            db.close();
+            resolve(handle);
+        };
+        tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+        };
+    });
+}
+
+async function clearPersistedP2PReceiveHandle(fileId) {
+    const db = await ensureDBStore(P2P_RECEIVE_HANDLE_STORE);
+    const tx = db.transaction(P2P_RECEIVE_HANDLE_STORE, 'readwrite');
+    tx.objectStore(P2P_RECEIVE_HANDLE_STORE).delete(fileId);
     return new Promise((resolve, reject) => {
         tx.oncomplete = () => {
             db.close();
@@ -4935,6 +5555,16 @@ window.registerSocketListeners = function (socket, tabId) {
         showToast('Incorrect Secret', 'The secret word for this workspace is incorrect. Please try again.', 'error');
         window.closeTab(tabId);
     });
+    socket.on('passcode-lockout', (details = {}) => {
+        const seconds = Math.max(1, Number(details?.retryAfterSeconds) || 900);
+        const minutes = Math.max(1, Math.ceil(seconds / 60));
+        showToast(
+            'Too Many Attempts',
+            `This workspace is temporarily locked from this device for ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+            'error'
+        );
+        window.closeTab(tabId);
+    });
     socket.on('chat-history', (history) => {
         history.forEach(msg => {
             if (msg.text == null || msg.text === '') return;
@@ -4959,6 +5589,8 @@ window.registerSocketListeners = function (socket, tabId) {
                     socket.emit('peer-destroy-accept');
                 };
             }
+        } else if (typeof showToast === 'function') {
+            showToast('Destruction Request', `${requesterName} requested to destroy this workspace. Open it to respond.`, 'warning');
         }
     });
     socket.on('peer-destroyed-room', () => {

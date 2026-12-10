@@ -29,7 +29,7 @@
     <link rel="icon" type="image/png" sizes="256x256" href="favicon.png">
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
     <link rel="apple-touch-icon" href="icon-192.png">
-    <link rel="stylesheet" href="styles.css?v=21">
+    <link rel="stylesheet" href="styles.css?v=24">
     <link rel="stylesheet" href="dialog-components.css?v=1">
 
     <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
@@ -101,16 +101,25 @@
 
 
             <!-- Report/Suggest removed per UI request -->
-            <button id="audit-toggle-btn" class="btn-audit-toggle" title="Privacy Audit Console">
-                <i class="fa-solid fa-terminal"></i>
+            <button id="audit-toggle-btn" class="btn-audit-toggle" title="Privacy Audit Console" aria-label="Privacy Audit Console">
+                <svg class="nav-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m5 7 5 5-5 5M12.5 17H19"></path>
+                </svg>
                 <span>Audit</span>
             </button>
-            <button id="settings-toggle-btn" class="btn-audit-toggle" title="Settings">
-                <i class="fa-solid fa-gear"></i>
+            <button id="settings-toggle-btn" class="btn-audit-toggle" title="Settings" aria-label="Settings">
+                <svg class="nav-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 7h9m4 0h3M4 17h3m4 0h9"></path>
+                    <circle cx="15" cy="7" r="2"></circle>
+                    <circle cx="9" cy="17" r="2"></circle>
+                </svg>
                 <span>Settings</span>
             </button>
-            <button id="shortcuts-toggle-btn" class="btn-audit-toggle" title="Keyboard Shortcuts">
-                <i class="fa-solid fa-keyboard"></i>
+            <button id="shortcuts-toggle-btn" class="btn-audit-toggle" title="Keyboard Shortcuts" aria-label="Keyboard Shortcuts">
+                <svg class="nav-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="5.5" width="18" height="13" rx="2"></rect>
+                    <path d="M7 9h.01M11 9h.01M15 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"></path>
+                </svg>
                 <span>Keys</span>
             </button>
             <!-- Updates removed per UI request -->
@@ -125,7 +134,9 @@
         <div id="emit-tabs-bar" class="emit-tabs-bar" role="tablist" aria-label="Open workspaces">
             <button type="button" class="emit-tab active" id="emit-tab-home" data-tab-id="home"
                 role="tab" aria-controls="screen-room" aria-selected="true" tabindex="0" aria-label="Home">
-            <i class="fa-solid fa-house" aria-hidden="true"></i>
+            <svg class="emit-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7"></path>
+            </svg>
             <span>Home</span>
             </button>
         </div>
@@ -228,28 +239,49 @@
                 <div class="home-actions" id="home-action-buttons">
                     <h2 class="home-actions-heading">Choose how to share</h2>
                     <button type="button" id="show-generate-btn" class="home-action home-action-primary" aria-pressed="true">
-                        <span class="home-action-icon"><i class="fa-solid fa-network-wired" aria-hidden="true"></i></span>
+                        <span class="home-action-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="10" y="3" width="4" height="4" rx="1"></rect>
+                                <rect x="3" y="17" width="4" height="4" rx="1"></rect>
+                                <rect x="17" y="17" width="4" height="4" rx="1"></rect>
+                                <path d="M12 7v5M5 12h14M5 12v5M19 12v5"></path>
+                            </svg>
+                        </span>
                         <span class="home-action-copy">
                             <span class="home-action-title">Create room</span>
                             <span class="home-action-description">Start a room and share its code.</span>
                         </span>
-                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                        <svg class="home-action-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 12h14M13 6l6 6-6 6"></path>
+                        </svg>
                     </button>
                     <button type="button" id="show-join-btn" class="home-action" aria-pressed="false">
-                        <span class="home-action-icon"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i></span>
+                        <span class="home-action-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M10 17l5-5-5-5M15 12H3"></path>
+                            </svg>
+                        </span>
                         <span class="home-action-copy">
                             <span class="home-action-title">Join room</span>
                             <span class="home-action-description">Enter a room code.</span>
                         </span>
-                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                        <svg class="home-action-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 12h14M13 6l6 6-6 6"></path>
+                        </svg>
                     </button>
                     <button type="button" id="show-hosted-btn" class="home-action" aria-pressed="false">
-                        <span class="home-action-icon"><i class="fa-solid fa-link" aria-hidden="true"></i></span>
+                        <span class="home-action-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m10 13.5 4-4M7.5 15.5l-1 1a3 3 0 0 1-4.2-4.2l4.2-4.2a3 3 0 0 1 4.2 0M16.5 8.5l1-1a3 3 0 0 1 4.2 4.2l-4.2 4.2a3 3 0 0 1-4.2 0"></path>
+                            </svg>
+                        </span>
                         <span class="home-action-copy">
                             <span class="home-action-title">Hosted Link</span>
                             <span class="home-action-description">Create a link to download later.</span>
                         </span>
-                        <i class="fa-solid fa-arrow-right home-action-arrow" aria-hidden="true"></i>
+                        <svg class="home-action-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 12h14M13 6l6 6-6 6"></path>
+                        </svg>
                     </button>
                 </div>
                 <details class="hero-security">
@@ -343,7 +375,12 @@
                             <span class="form-label text-center">Room code</span>
                             <div class="code-display-giant">
                                 <span id="display-room-code-home">----</span>
-                                <button id="btn-copy-code-home" title="Copy" aria-label="Copy room code"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+                                <button id="btn-copy-code-home" title="Copy" aria-label="Copy room code">
+                                    <svg class="transfer-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <rect x="8" y="8" width="12" height="13" rx="2"></rect>
+                                        <path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"></path>
+                                    </svg>
+                                </button>
                             </div>
 
                             <div class="custom-word-area" style="margin-top: 1rem; width: 100%;">
@@ -505,14 +542,23 @@
                         <div class="tiny-label">SHARE CODE</div>
                         <div class="box-sleek">
                             <span id="display-room-code" class="mono-text">----</span>
-                            <button id="btn-copy-code" class="btn-icon" aria-label="Copy room code"><i class="fa-solid fa-copy"></i></button>
+                            <button id="btn-copy-code" class="btn-icon" aria-label="Copy room code">
+                                <svg class="transfer-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <rect x="8" y="8" width="12" height="13" rx="2"></rect>
+                                    <path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2"></path>
+                                </svg>
+                            </button>
                         </div>
 
                         <div class="tiny-label">DIRECT LINK</div>
                         <div class="box-sleek">
                             <span class="prefix" id="url-prefix">emit/</span>
                             <input type="text" id="share-url" class="mono-text" readonly>
-                            <button id="btn-copy-link" class="btn-icon" aria-label="Copy share link"><i class="fa-solid fa-link"></i></button>
+                            <button id="btn-copy-link" class="btn-icon" aria-label="Copy share link">
+                                <svg class="transfer-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="m10 13.5 4-4M7.5 15.5l-1 1a3 3 0 0 1-4.2-4.2l4.2-4.2a3 3 0 0 1 4.2 0M16.5 8.5l1-1a3 3 0 0 1 4.2 4.2l-4.2 4.2a3 3 0 0 1-4.2 0"></path>
+                                </svg>
+                            </button>
                         </div>
 
                         <div id="qrcode" class="qr-box"></div>
@@ -870,7 +916,7 @@
 
             <div id="drop-modal-progress" class="hosted-progress-view" style="display:none;">
                 <div class="hosted-progress-card">
-                    <div class="hosted-modal-eyebrow"><i class="fa-solid fa-lock"></i> Encrypting and uploading</div>
+                    <div class="hosted-modal-eyebrow"><i class="fa-solid fa-lock"></i> <span id="drop-progress-label">Preparing secure upload...</span></div>
                     <div class="hosted-progress-ring-wrap">
                         <svg viewBox="0 0 36 36" class="hosted-progress-ring-svg" aria-hidden="true">
                             <path class="ring-bg"
@@ -1049,10 +1095,10 @@
 
 
     <script src="shared.js?v=3"></script>
-    <script src="activity-tracker.js?v=4" defer></script>
-    <script src="hosted-drop.js?v=4" defer></script>
-    <script src="app.js?v=9" defer></script>
-    <script src="webrtc.js?v=5" defer></script>
+    <script src="activity-tracker.js?v=5" defer></script>
+    <script src="hosted-drop.js?v=5" defer></script>
+    <script src="app.js?v=13" defer></script>
+    <script src="webrtc.js?v=7" defer></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
@@ -1241,16 +1287,16 @@
             <div class="incoming-request-icon">
                 <i class="fa-solid fa-hard-drive"></i>
             </div>
-            <h3 class="drop-modal-title incoming-request-title">Direct-to-Disk Stream</h3>
-            <p class="incoming-request-copy">
-                <strong id="direct-stream-filename">file.bin</strong> (<span
-                    id="direct-stream-filesize" class="incoming-request-filesize">0 MB</span>) is ready to transfer.
-                <br>Select a save location. Large files must use a storage destination rather than RAM.
-            </p>
+            <h3 class="drop-modal-title incoming-request-title">Save incoming file</h3>
+            <div class="incoming-request-file direct-stream-file">
+                <strong id="direct-stream-filename" class="incoming-request-filename">file.bin</strong>
+                <span id="direct-stream-filesize" class="incoming-request-filesize">0 MB</span>
+            </div>
+            <p id="direct-stream-copy" class="incoming-request-copy">Choose where to save this transfer.</p>
+            <p id="direct-stream-memory-note" class="direct-stream-memory-note" hidden></p>
             <div class="ui-modal-actions">
-                <button id="direct-stream-memory-btn" class="btn-pill btn-ghost">Save in RAM</button>
-                <button id="direct-stream-pick-btn" class="btn-pill btn-primary">Pick Save
-                    Location</button>
+                <button id="direct-stream-memory-btn" class="btn-pill btn-ghost" aria-describedby="direct-stream-memory-note">Save in RAM</button>
+                <button id="direct-stream-pick-btn" class="btn-pill btn-primary">Choose Save Location</button>
             </div>
         </div>
     </div>

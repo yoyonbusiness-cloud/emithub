@@ -1,9 +1,28 @@
 
 const CHUNKED_DROP_MAX_BYTES = 50 * 1024 * 1024 * 1024;
-const HOSTED_CHUNK_SIZE_BYTES = 128 * 1024 * 1024;
+const HOSTED_CHUNK_SIZE_BYTES = 16 * 1024 * 1024;
 const AES_GCM_TAG_BYTES = 16;
 const IV_PREFIX_BYTES = 4;
 const MEMORY_SAFE_DOWNLOAD_MAX_BYTES = 500 * 1024 * 1024;
+const HOSTED_DOWNLOAD_RESUME_PREFIX = 'emit-download-resume-';
+const MAX_CONCURRENT_HOSTED_CHUNKS = 2;
+const activeHostedUploads = new Map();
+
+function hostedUploadCancelledError() {
+    const error = new Error('Hosted upload cancelled.');
+    error.name = 'AbortError';
+    return error;
+}
+
+window.cancelHostedUpload = (token) => {
+    const upload = activeHostedUploads.get(token);
+    if (!upload) return false;
+    upload.cancelled = true;
+    upload.controller.abort();
+    upload.requests.forEach(xhr => xhr.abort());
+    return true;
+};
+window.isHostedUploadRunning = (token) => activeHostedUploads.has(token);
 
 async function createHostedOpfsTarget(identity, size) {
     const storage = navigator.storage;
@@ -23,6 +42,188 @@ async function createHostedOpfsTarget(identity, size) {
     const handle = await directory.getFileHandle(`emit-drop-${suffix}.partial`, { create: true });
     const writable = await handle.createWritable();
     return { handle, writable };
+}
+
+function loadHostedDownloadResumeState(token) {
+    try {
+        const raw = localStorage.getItem(`${HOSTED_DOWNLOAD_RESUME_PREFIX}${token}`);
+        return raw ? JSON.parse(raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+function saveHostedDownloadResumeState(token, state) {
+    localStorage.setItem(`${HOSTED_DOWNLOAD_RESUME_PREFIX}${token}`, JSON.stringify(state));
+}
+
+function clearHostedDownloadResumeState(token) {
+    localStorage.removeItem(`${HOSTED_DOWNLOAD_RESUME_PREFIX}${token}`);
+}
+
+async function createHostedResumableTarget(identity, token, size, chunkSize, chunkCount, keyFingerprint) {
+    const storage = navigator.storage;
+    if (!storage || typeof storage.getDirectory !== 'function') {
+        throw new Error('This browser cannot save download progress for resuming.');
+    }
+
+    const saved = loadHostedDownloadResumeState(token);
+    const savedChunks = saved
+        && saved.identity === identity
+        && saved.keyFingerprint === keyFingerprint
+        && saved.size === size
+        && saved.chunkSize === chunkSize
+        && saved.chunkCount === chunkCount
+        && Array.isArray(saved.chunks)
+        && Number.isFinite(saved.updatedAt)
+        && Date.now() - saved.updatedAt < 7 * 24 * 60 * 60 * 1000
+        ? saved.chunks.filter(index => Number.isSafeInteger(index) && index >= 0 && index < chunkCount)
+        : [];
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity)));
+    const suffix = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+    const directory = await storage.getDirectory();
+    const handle = await directory.getFileHandle(`emit-drop-${suffix}.partial`, { create: true });
+    const existingFile = await handle.getFile();
+    const expectedSize = savedChunks.reduce((maxSize, index) => {
+        const start = index * chunkSize;
+        return Math.max(maxSize, start + Math.min(chunkSize, size - start));
+    }, 0);
+    const canResume = savedChunks.length > 0
+        && existingFile.size >= expectedSize
+        && existingFile.size <= size;
+
+    if (!canResume) {
+        if (typeof storage.estimate === 'function') {
+            const estimate = await storage.estimate();
+            const available = Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage)
+                ? Math.max(0, estimate.quota - estimate.usage + existingFile.size)
+                : null;
+            if (available !== null && available < size) {
+                throw new Error('There is not enough browser storage space for this download.');
+            }
+        }
+        if (existingFile.size > 0) {
+            const writable = await handle.createWritable();
+            await writable.close();
+        }
+        clearHostedDownloadResumeState(token);
+    }
+
+    return {
+        handle,
+        completedChunks: new Set(canResume ? savedChunks : []),
+        keepExistingData: canResume
+    };
+}
+
+async function downloadHostedChunks(options) {
+    const {
+        token,
+        identity,
+        fileMeta,
+        chunkSize,
+        chunkCount,
+        key,
+        keyB64,
+        ivPrefix4,
+        onProgress
+    } = options;
+    const keyFingerprintBytes = new Uint8Array(await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(keyB64)
+    ));
+    const keyFingerprint = Array.from(keyFingerprintBytes, byte => byte.toString(16).padStart(2, '0')).join('');
+    let target = null;
+    let parts = null;
+    try {
+        target = await createHostedResumableTarget(
+            identity,
+            token,
+            fileMeta.size,
+            chunkSize,
+            chunkCount,
+            keyFingerprint
+        );
+    } catch (err) {
+        const saved = loadHostedDownloadResumeState(token);
+        const hasMatchingResume = saved?.identity === identity
+            && saved.keyFingerprint === keyFingerprint
+            && saved.size === fileMeta.size
+            && saved.chunkSize === chunkSize
+            && saved.chunkCount === chunkCount
+            && Array.isArray(saved.chunks)
+            && saved.chunks.length > 0
+            && Number.isFinite(saved.updatedAt)
+            && Date.now() - saved.updatedAt < 7 * 24 * 60 * 60 * 1000;
+        if (hasMatchingResume || fileMeta.size > MEMORY_SAFE_DOWNLOAD_MAX_BYTES) throw err;
+        parts = new Array(chunkCount);
+    }
+
+    const completedChunks = target ? target.completedChunks : new Set();
+    for (let index = 0; index < chunkCount; index++) {
+        if (onProgress) onProgress(index + 1, chunkCount);
+        if (completedChunks.has(index)) continue;
+
+        const response = await fetch(window.emitServerUrl(`/download-chunk/${token}/${index}`));
+        if (!response.ok) throw new Error(`Failed to download chunk ${index + 1}.`);
+        const cipher = await response.arrayBuffer();
+        let plain;
+        try {
+            plain = await crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv: deriveChunkIv(ivPrefix4, index) },
+                key,
+                cipher
+            );
+        } catch {
+            throw new Error(`Decryption failed for chunk ${index + 1}.`);
+        }
+
+        if (target) {
+            const writable = await target.handle.createWritable({ keepExistingData: target.keepExistingData });
+            try {
+                await writable.write({
+                    type: 'write',
+                    position: index * chunkSize,
+                    data: new Uint8Array(plain)
+                });
+                await writable.close();
+            } catch (err) {
+                try {
+                    await writable.abort();
+                } catch (abortError) {
+                    console.warn('Could not abort an incomplete hosted chunk write:', abortError);
+                }
+                throw err;
+            }
+            target.keepExistingData = true;
+            completedChunks.add(index);
+            saveHostedDownloadResumeState(token, {
+                identity,
+                keyFingerprint,
+                size: fileMeta.size,
+                chunkSize,
+                chunkCount,
+                chunks: Array.from(completedChunks),
+                updatedAt: Date.now()
+            });
+        } else {
+            parts[index] = new Blob([plain]);
+        }
+    }
+
+    const file = target ? await target.handle.getFile() : new Blob(parts);
+    if (file.size !== fileMeta.size) {
+        throw new Error('The downloaded file is incomplete.');
+    }
+    const url = URL.createObjectURL(file);
+    if (target) {
+        clearHostedDownloadResumeState(token);
+    }
+    return {
+        url,
+        staged: !!target,
+        cleanup: target ? () => removeHostedOpfsTarget(target.handle) : null
+    };
 }
 
 function triggerHostedDownload(url, filename) {
@@ -106,13 +307,15 @@ function clearHostedResumeState(token) {
     } catch {
     }
 }
+window.clearHostedResumeState = clearHostedResumeState;
 
-function buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file) {
+function buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file, chunkSize) {
     return {
         token,
         keyB64,
         ivPrefix4: uint8ToB64(ivPrefix4),
         chunkCount,
+        chunkSize: chunkSize || null,
         chunks: Array.from(uploadedChunks),
         fileName: file?.name || '',
         fileSize: file?.size || 0
@@ -144,6 +347,9 @@ async function createHostedUploadSession(file, durationMs, requestedToken = null
     fd.append('name', file.name);
     fd.append('size', file.size.toString());
     fd.append('expiry', durationMs.toString());
+    if (loadHostedResumeState(requestedToken)?.chunkSize) {
+        fd.append('resumeChunkSize', loadHostedResumeState(requestedToken).chunkSize.toString());
+    }
     if (requestedToken) {
         fd.append('token', requestedToken);
         try {
@@ -159,7 +365,8 @@ async function createHostedUploadSession(file, durationMs, requestedToken = null
     return await res.json();
 }
 
-async function uploadHostedChunk({ token, index, cipherBuf, onProgress }) {
+async function uploadHostedChunk({ token, index, cipherBuf, onProgress, upload }) {
+    if (upload?.cancelled) throw hostedUploadCancelledError();
     const fd = new FormData();
     fd.append('token', token);
     fd.append('index', index.toString());
@@ -167,6 +374,7 @@ async function uploadHostedChunk({ token, index, cipherBuf, onProgress }) {
 
     await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        upload?.requests.add(xhr);
         xhr.open('POST', window.emitServerUrl('/upload-chunk'));
         xhr.upload.onprogress = (e) => {
             if (!onProgress) return;
@@ -178,6 +386,8 @@ async function uploadHostedChunk({ token, index, cipherBuf, onProgress }) {
             else reject(new Error('Chunk upload failed: ' + xhr.statusText));
         };
         xhr.onerror = () => reject(new Error('Network error during chunk upload'));
+        xhr.onabort = () => reject(hostedUploadCancelledError());
+        xhr.onloadend = () => upload?.requests.delete(xhr);
         xhr.send(fd);
     });
 }
@@ -190,7 +400,11 @@ async function finalizeHostedUploadSession(token, payload = null, isCollection =
     if (burnOnDownload) fd.append('burnOnDownload', 'true');
     if (options.totalSize) fd.append('totalSize', options.totalSize.toString());
     if (options.displayName) fd.append('displayName', options.displayName);
-    const res = await fetch(window.emitServerUrl('/upload-finalize'), { method: 'POST', body: fd });
+    const res = await fetch(window.emitServerUrl('/upload-finalize'), {
+        method: 'POST',
+        body: fd,
+        signal: options.signal
+    });
     if (!res.ok) throw new Error('Failed to finalize upload: ' + (await res.text()));
     return await res.json();
 }
@@ -235,6 +449,14 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
         }
     }
 
+    const upload = {
+        token,
+        cancelled: false,
+        controller: new AbortController(),
+        requests: new Set()
+    };
+    activeHostedUploads.set(token, upload);
+
     if (typeof ActivityTracker !== 'undefined' && !options.skipActivity) {
         ActivityTracker.addHostedLink(token, {
             name: options.isCollection ? (nickname || 'Shared Workspace') : file.name,
@@ -267,7 +489,7 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
         isResuming = true;
     }
 
-    saveHostedResumeState(token, buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file));
+    saveHostedResumeState(token, buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file, chunkSize));
 
     if (isResuming) {
         if (typeof ActivityTracker !== 'undefined') ActivityTracker.setHostedLinkResuming(token, true);
@@ -275,7 +497,6 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
         if (window.auditLog) auditLog(`♻️ Resuming upload: ${completedChunks}/${chunkCount} chunks ready.`);
     }
 
-    const MAX_CHUNKS_TOTAL = 64;
     const MAX_RETRIES = 5;
     if (!window._hostedActiveChunks) window._hostedActiveChunks = 0;
 
@@ -302,14 +523,17 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
     }
 
     if (uploadQueue.length > 0) {
-        const startupPct = completedChunks > 0 ? Math.max(1, (completedChunks / chunkCount) * 100) : 1;
+        const startupPct = (completedChunks / chunkCount) * 100;
         if (typeof ActivityTracker !== 'undefined') ActivityTracker.updateHostedLinkProgress(token, startupPct);
-        onProgress?.('uploading', startupPct, { uploadedBytes: 0, totalSize: file.size });
+        onProgress?.('encrypting', startupPct, {
+            currentChunk: uploadQueue[0] + 1,
+            totalChunks: chunkCount
+        });
     }
 
     async function processQueue() {
-        while (uploadQueue.length > 0 && !fatalUploadError) {
-            if (window._hostedActiveChunks >= MAX_CHUNKS_TOTAL) {
+        while (uploadQueue.length > 0 && !fatalUploadError && !upload.cancelled) {
+            if (window._hostedActiveChunks >= MAX_CONCURRENT_HOSTED_CHUNKS) {
                 await new Promise(r => setTimeout(r, 100));
                 continue;
             }
@@ -321,15 +545,21 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
             const end = Math.min(start + chunkSize, file.size);
             const chunkBlob = file.slice(start, end);
             const iv = deriveChunkIv(ivPrefix4, i);
+            onProgress?.('encrypting', (completedChunks / chunkCount) * 100, {
+                currentChunk: i + 1,
+                totalChunks: chunkCount
+            });
 
             (async () => {
                 try {
                     const plainBuf = await chunkBlob.arrayBuffer();
                     const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plainBuf);
+                    if (upload.cancelled) throw hostedUploadCancelledError();
                     await uploadHostedChunk({
                         token,
                         index: i,
                         cipherBuf,
+                        upload,
                         onProgress: (loaded) => {
                             activeChunkProgress[i] = loaded;
                             notifyGranularProgress();
@@ -338,20 +568,24 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
 
                     delete activeChunkProgress[i];
                     uploadedChunks.add(i);
-                    saveHostedResumeState(token, buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file));
+                    saveHostedResumeState(token, buildHostedResumeState(token, keyB64, ivPrefix4, chunkCount, uploadedChunks, file, chunkSize));
                     completedChunks++;
                     notifyGranularProgress();
                     chunkRetries[i] = 0;
                 } catch (err) {
-                    chunkRetries[i] = (chunkRetries[i] || 0) + 1;
-                    console.error('Chunk upload failed', err);
                     delete activeChunkProgress[i];
-                    if (chunkRetries[i] < MAX_RETRIES && !fatalUploadError) {
-                        uploadQueue.push(i); // Retry
+                    if (upload.cancelled) {
+                        fatalUploadError = hostedUploadCancelledError();
                     } else if (!fatalUploadError) {
-                        fatalUploadError = new Error(`Chunk ${i + 1} upload failed after ${MAX_RETRIES} retries.`);
-                        if (typeof showToast === 'function') {
-                            showToast('Upload Failed', `Chunk ${i + 1} failed after ${MAX_RETRIES} retries.`, 'error');
+                        console.error('Chunk upload failed', err);
+                        chunkRetries[i] = (chunkRetries[i] || 0) + 1;
+                        if (chunkRetries[i] < MAX_RETRIES) {
+                            uploadQueue.push(i);
+                        } else {
+                            fatalUploadError = new Error(`Chunk ${i + 1} upload failed after ${MAX_RETRIES} retries.`);
+                            if (typeof showToast === 'function') {
+                                showToast('Upload Failed', `Chunk ${i + 1} failed after ${MAX_RETRIES} retries.`, 'error');
+                            }
                         }
                     }
                 } finally {
@@ -363,23 +597,35 @@ async function hostedDrop(file, onProgress, durationMs = 60 * 60 * 1000, nicknam
     }
 
     await processQueue();
-    while (completedChunks < chunkCount && !fatalUploadError) {
+    while (completedChunks < chunkCount && !fatalUploadError && !upload.cancelled) {
         await new Promise(r => setTimeout(r, 200));
     }
-    if (fatalUploadError) {
+    if (fatalUploadError || upload.cancelled) {
         if (typeof ActivityTracker !== 'undefined') ActivityTracker.setHostedLinkResuming(token, false);
-        throw fatalUploadError;
+        activeHostedUploads.delete(token);
+        throw fatalUploadError || hostedUploadCancelledError();
     }
 
+    let finalizedInfo;
+    try {
+        if (upload.cancelled) throw hostedUploadCancelledError();
+        const finalizeResult = await finalizeHostedUploadSession(token, payload, !!options.isCollection, !!options.burnOnDownload, {
+            totalSize: options.totalSize,
+            displayName: options.displayName || nickname,
+            signal: upload.controller.signal
+        });
+        finalizedInfo = (finalizeResult && finalizeResult.expires)
+            ? finalizeResult
+            : await fetchHostedDropInfo(token);
+    } catch (err) {
+        if (typeof ActivityTracker !== 'undefined') ActivityTracker.setHostedLinkResuming(token, false);
+        activeHostedUploads.delete(token);
+        throw err;
+    }
+
+    activeHostedUploads.delete(token);
     clearHostedResumeState(token);
     if (typeof ActivityTracker !== 'undefined') ActivityTracker.setHostedLinkResuming(token, false);
-    const finalizeResult = await finalizeHostedUploadSession(token, payload, !!options.isCollection, !!options.burnOnDownload, {
-        totalSize: options.totalSize,
-        displayName: options.displayName || nickname
-    });
-    const finalizedInfo = (finalizeResult && finalizeResult.expires)
-        ? finalizeResult
-        : await fetchHostedDropInfo(token);
 
     if (window.auditLog) auditLog(`✅ Chunked drop stored. Token: ${token}`);
 
@@ -591,6 +837,9 @@ async function receiveHostedDrop() {
     };
 
     applyMeta(meta);
+    if (!meta.isCollection && loadHostedDownloadResumeState(token)?.chunks?.length && downloadBtn) {
+        downloadBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Resume Download';
+    }
 
     let timerHandle = null;
     let pollHandle = null;
@@ -817,6 +1066,26 @@ async function receiveHostedDrop() {
                     const fileInfoResp = await fetch(window.emitServerUrl(`/drop-info/${fileToken}`));
                     if (!fileInfoResp.ok) throw new Error('File expired or not found');
                     const fileMeta = await fileInfoResp.json();
+
+                    if (fileMeta.mode === 'chunked' && fileMeta.chunkCount && !targetWritable) {
+                        const result = await downloadHostedChunks({
+                            token: fileToken,
+                            identity: `${fileToken}:${fileMeta.filename || file.name}`,
+                            fileMeta,
+                            chunkSize: fileMeta.chunkSize || HOSTED_CHUNK_SIZE_BYTES,
+                            chunkCount: fileMeta.chunkCount,
+                            key: fileKey,
+                            keyB64: fileKeyB64,
+                            ivPrefix4: b64ToUint8(fileIvB64),
+                            onProgress
+                        });
+                        triggerHostedDownload(result.url, fileMeta.filename || file.name || 'download');
+                        setTimeout(async () => {
+                            URL.revokeObjectURL(result.url);
+                            if (result.cleanup) await result.cleanup();
+                        }, 60000);
+                        return;
+                    }
 
                     if (!writable && isDirectDisk) {
                         const target = await createHostedOpfsTarget(`${fileToken}:${fileMeta.filename || file.name}`, fileMeta.size || 0);
@@ -1121,8 +1390,17 @@ async function receiveHostedDrop() {
                                     return;
                                 }
                                 showToast('Download Failed', err.message || 'Could not save this file.', 'error');
-                                dlBtn.innerHTML = '<i class="fa-solid fa-xmark"></i>';
-                                dlBtn.style.background = 'var(--accent-red, #ef4444)';
+                                const fileUrl = new URL(file.url, window.emitServerOrigin());
+                                const failedToken = file.token || fileUrl.searchParams.get('t')
+                                    || fileUrl.pathname.match(/\/h\/([a-zA-Z0-9_-]+)/)?.[1];
+                                const hasSavedProgress = !!(failedToken
+                                    && loadHostedDownloadResumeState(failedToken)?.chunks?.length);
+                                dlBtn.innerHTML = hasSavedProgress
+                                    ? '<i class="fa-solid fa-rotate-right"></i> Resume'
+                                    : '<i class="fa-solid fa-xmark"></i>';
+                                dlBtn.style.background = hasSavedProgress
+                                    ? ''
+                                    : 'var(--accent-red, #ef4444)';
                                 dlBtn.disabled = false;
                             }
                         };
@@ -1146,7 +1424,7 @@ async function receiveHostedDrop() {
         let writable = null;
         let opfsHandle = null;
         let opfsCompleted = false;
-        if (isDirectDisk) {
+        if (isDirectDisk && !isChunked) {
             downloadBtn.textContent = 'Streaming to Disk...';
             if (canStreamToDisk) {
                 if (statusEl) statusEl.textContent = 'Please choose where to save the file...';
@@ -1209,10 +1487,10 @@ async function receiveHostedDrop() {
                     a.download = meta.filename;
                     a.click();
                 }
-                downloadBtn.textContent = opfsHandle ? 'Staged in Browser Storage' : writable ? 'Saved to Disk' : 'Downloaded';
+                downloadBtn.textContent = opfsHandle ? 'Download' : writable ? 'Saved to Disk' : 'Downloaded';
                 if (typeof playProceduralSound === 'function') playProceduralSound('pop');
                 if (statusEl) statusEl.textContent = opfsHandle
-                    ? '✓ Streamed to temporary browser storage; the download has started.'
+                    ? '✓ Download is ready and was saved temporarily in browser storage.'
                     : `✓ ${writable ? 'Streamed directly to disk' : 'Download complete'}.`;
             } catch (err) {
                 if (writable) {
@@ -1241,58 +1519,38 @@ async function receiveHostedDrop() {
             return;
         }
 
-        const chunkSize = meta.size > 0 ? (meta.chunkSize || (Array.isArray(fragPayload) ? fragPayload[3] : fragPayload.cs) || HOSTED_CHUNK_SIZE_BYTES) : HOSTED_CHUNK_SIZE_BYTES;
+        const chunkSize = meta.size > 0
+            ? (meta.chunkSize || (Array.isArray(fragPayload) ? fragPayload[3] : fragPayload.cs) || HOSTED_CHUNK_SIZE_BYTES)
+            : HOSTED_CHUNK_SIZE_BYTES;
         const chunkCount = meta.chunkCount;
-        const ivB64 = Array.isArray(fragPayload) ? fragPayload[2] : fragPayload.iv;
         const ivPrefix4 = b64ToUint8(ivB64);
-
-        let parts = writable ? null : [];
+        const startingResumeChunks = loadHostedDownloadResumeState(token)?.chunks?.length || 0;
         try {
-            for (let i = 0; i < chunkCount; i++) {
-                downloadBtn.textContent = writable ? `Streaming ${i + 1}/${chunkCount}...` : `Downloading ${i + 1}/${chunkCount}...`;
-                if (statusEl) statusEl.textContent = `Decrypting ${i + 1}/${chunkCount}...`;
-
-                const resp = await fetch(window.emitServerUrl(`/download-chunk/${token}/${i}`));
-                if (!resp.ok) throw new Error('Failed to download chunk ' + i);
-                const cipherBuf = await resp.arrayBuffer();
-
-                const iv = deriveChunkIv(ivPrefix4, i);
-                let plainBuf;
-                try {
-                    plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipherBuf);
-                } catch {
-                    throw new Error(`Decryption failed for chunk ${i + 1}.`);
+            const result = await downloadHostedChunks({
+                token,
+                identity: `${token}:${meta.filename}`,
+                fileMeta: meta,
+                chunkSize,
+                chunkCount,
+                key,
+                keyB64,
+                ivPrefix4,
+                onProgress: (completed, total) => {
+                    downloadBtn.textContent = `${startingResumeChunks ? 'Resuming' : 'Downloading'} ${completed}/${total}...`;
+                    if (statusEl) statusEl.textContent = `${startingResumeChunks ? 'Resuming' : 'Decrypting'} ${completed}/${total}...`;
                 }
+            });
+            triggerHostedDownload(result.url, meta.filename);
+            setTimeout(async () => {
+                URL.revokeObjectURL(result.url);
+                if (result.cleanup) await result.cleanup();
+            }, 60000);
 
-                if (writable) {
-                    await writable.write(new Uint8Array(plainBuf));
-                } else {
-                    parts.push(new Blob([plainBuf]));
-                }
-            }
-
-            if (writable) {
-                await writable.close();
-                if (opfsHandle) {
-                    const staged = await opfsHandle.getFile();
-                    const url = URL.createObjectURL(staged);
-                    triggerHostedDownload(url, meta.filename);
-                    setTimeout(() => URL.revokeObjectURL(url), 60000);
-                    opfsCompleted = true;
-                }
-            } else {
-                const blob = new Blob(parts);
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = meta.filename;
-                a.click();
-            }
-
-            downloadBtn.textContent = opfsHandle ? 'Staged in Browser Storage' : writable ? 'Saved to Disk' : 'Downloaded';
+            downloadBtn.textContent = result.staged ? 'Download' : 'Downloaded';
             if (typeof playProceduralSound === 'function') playProceduralSound('pop');
-            if (statusEl) statusEl.textContent = opfsHandle
-                ? '✓ Streamed to temporary browser storage; the download has started.'
-                : `✓ ${writable ? 'Streamed directly to disk' : 'Download complete'}.`;
+            if (statusEl) statusEl.textContent = result.staged
+                ? '✓ Download is ready and was saved temporarily in browser storage.'
+                : '✓ Download complete.';
             if (meta.burnOnDownload) {
                 dropClosed = true;
                 if (timerHandle) clearTimeout(timerHandle);
@@ -1306,23 +1564,13 @@ async function receiveHostedDrop() {
                 downloadBtn.style.background = 'var(--accent-danger, #ef4444)';
             }
         } catch (e) {
-            if (e.name === 'AbortError') {
-                downloadBtn.disabled = false;
-                downloadBtn.innerHTML = '<i class="fa-solid fa-arrow-down"></i> Download';
-                if (statusEl) statusEl.textContent = 'Download cancelled by user.';
-                return;
-            }
             console.error('Download failed', e);
-            if (opfsHandle) await removeHostedOpfsTarget(opfsHandle);
-            downloadBtn.textContent = '❌ Download Failed';
+            const hasSavedProgress = !!loadHostedDownloadResumeState(token)?.chunks?.length;
+            downloadBtn.innerHTML = hasSavedProgress
+                ? '<i class="fa-solid fa-rotate-right"></i> Resume Download'
+                : '<i class="fa-solid fa-arrow-down"></i> Download Failed';
             if (statusEl) statusEl.textContent = 'Error: ' + e.message;
             downloadBtn.disabled = false;
-        } finally {
-            try {
-                if (writable) await writable.close();
-            } catch {
-            }
-            if (opfsHandle && !opfsCompleted) await removeHostedOpfsTarget(opfsHandle);
         }
     };
 
