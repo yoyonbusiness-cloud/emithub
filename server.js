@@ -57,7 +57,6 @@ function startServer(port = 3000) {
     const dropMeta = new Map();
     const uploadSessions = new Map();
     const nearbyGroups = new Map();
-    const NEARBY_GRACE_PERIOD_MS = 10 * 60 * 1000;
 
     function generateDropToken() {
         return crypto.randomBytes(8).toString('base64url');
@@ -329,6 +328,16 @@ function startServer(port = 3000) {
             if (peer.id === requesterId) continue;
             io.to(peer.id).emit('destruction-requested', requesterName, requesterPersistentId);
         }
+    }
+
+    function cancelDestructionVote(room, privateHash, reason = 'membership-changed') {
+        if (!room?.destructionVotes?.size) return false;
+        room.destructionVotes = null;
+        room.destructionRequesterSocketId = null;
+        room.destructionRequesterPersistentId = null;
+        room.destructionRequesterName = null;
+        io.to(privateHash).emit('destruction-vote-cancelled', { reason });
+        return true;
     }
 
     function createRateLimiter(windowMs, maxRequests) {
@@ -1122,13 +1131,10 @@ function startServer(port = 3000) {
                 nearbyGroups.set(networkGroup, new Map());
             }
             const group = nearbyGroups.get(networkGroup);
+            const isNewDevice = !group.has(deviceId);
 
             if (group.has(deviceId)) {
                 const existing = group.get(deviceId);
-                if (existing.disconnectTimer) {
-                    clearTimeout(existing.disconnectTimer);
-                    existing.disconnectTimer = null;
-                }
                 existing.id = socket.id;
                 existing.socket = socket;
                 existing.info = socket.nearbyInfo;
@@ -1137,8 +1143,7 @@ function startServer(port = 3000) {
                     id: socket.id,
                     deviceId: deviceId,
                     socket: socket,
-                    info: socket.nearbyInfo,
-                    disconnectTimer: null
+                    info: socket.nearbyInfo
                 });
             }
 
@@ -1150,7 +1155,9 @@ function startServer(port = 3000) {
             }
 
             socket.emit('nearby-peers-list', peers);
-            socket.to(networkGroup).emit('nearby-peer-joined', socket.nearbyInfo);
+            if (isNewDevice) {
+                socket.to(networkGroup).emit('nearby-peer-joined', socket.nearbyInfo);
+            }
         });
 
         socket.on('nearby-leave', () => {
@@ -1158,10 +1165,12 @@ function startServer(port = 3000) {
                 const group = nearbyGroups.get(socket.nearbyNetworkGroup);
                 if (group) {
                     const peer = group.get(socket.nearbyDeviceId);
-                    if (peer && peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-                    group.delete(socket.nearbyDeviceId);
+                    if (peer?.id === socket.id) {
+                        group.delete(socket.nearbyDeviceId);
+                        if (group.size === 0) nearbyGroups.delete(socket.nearbyNetworkGroup);
+                        socket.to(socket.nearbyNetworkGroup).emit('nearby-peer-left', socket.nearbyDeviceId);
+                    }
                 }
-                socket.to(socket.nearbyNetworkGroup).emit('nearby-peer-left', socket.nearbyDeviceId);
                 socket.leave(socket.nearbyNetworkGroup);
                 socket.nearbyNetworkGroup = null;
                 socket.nearbyDeviceId = null;
@@ -1187,7 +1196,7 @@ function startServer(port = 3000) {
                     targetPeer = group.get(targetId) || Array.from(group.values()).find(p => p.id === targetId || p.deviceId === targetId);
                 }
             }
-            if (targetPeer && targetPeer.socket) {
+            if (targetPeer?.socket?.connected) {
                 const autoRoomCode = 'AIR-' + crypto.randomBytes(3).toString('hex').toUpperCase();
                 targetPeer.socket.emit('nearby-incoming-request', {
                     fromSocketId: socket.id,
@@ -1201,6 +1210,14 @@ function startServer(port = 3000) {
                     autoRoomCode
                 });
             } else {
+                if (targetPeer && socket.nearbyNetworkGroup) {
+                    const group = nearbyGroups.get(socket.nearbyNetworkGroup);
+                    if (group?.get(targetPeer.deviceId) === targetPeer) {
+                        group.delete(targetPeer.deviceId);
+                        if (group.size === 0) nearbyGroups.delete(socket.nearbyNetworkGroup);
+                        io.to(socket.nearbyNetworkGroup).emit('nearby-peer-left', targetPeer.deviceId);
+                    }
+                }
                 socket.emit('nearby-request-failed', 'Peer is no longer nearby or available.');
             }
         });
@@ -1450,11 +1467,14 @@ function startServer(port = 3000) {
                 }
             }
 
+            const visiblePeerIdsBeforeJoin = new Set(getVisiblePeers(room).map(peer => peer.id));
+
             if (socket.privateHash && socket.privateHash !== privateHash) {
                 const oldRoom = activeRooms.get(socket.privateHash);
                 if (oldRoom) {
                     oldRoom.participants = Math.max(0, oldRoom.participants - 1);
                     delete oldRoom.peers[socket.id];
+                    cancelDestructionVote(oldRoom, socket.privateHash);
                     socket.leave(socket.privateHash);
                     io.to(socket.privateHash).emit('user-left', socket.id);
                 }
@@ -1482,6 +1502,7 @@ function startServer(port = 3000) {
                     if (!isDuplicateTab) {
                         room.participants = Math.max(0, room.participants - 1);
                         delete room.peers[existingId];
+                        cancelDestructionVote(room, privateHash);
                         io.to(privateHash).emit('user-left', existingId, 'reconnect');
                     }
                     if (isDuplicateTab && existingPeer) {
@@ -1530,6 +1551,11 @@ function startServer(port = 3000) {
             socket.isSpectator = isSpectator;
             socket.isCreator = authorizedCreator;
             room.peers[socket.id] = metadata;
+            const visiblePeerIdsAfterJoin = new Set(getVisiblePeers(room).map(peer => peer.id));
+            if (visiblePeerIdsBeforeJoin.size !== visiblePeerIdsAfterJoin.size
+                || [...visiblePeerIdsBeforeJoin].some(id => !visiblePeerIdsAfterJoin.has(id))) {
+                cancelDestructionVote(room, privateHash);
+            }
 
             activeRooms.set(privateHash, room);
             await socket.join(privateHash);
@@ -1680,6 +1706,7 @@ function startServer(port = 3000) {
                 return;
             }
             room.destructionVotes = new Set([socket.id]);
+            room.destructionRequesterSocketId = socket.id;
             room.destructionRequesterPersistentId = socket.persistentId;
             room.destructionRequesterName = socket.userName;
             const { requiredVotes, acceptedNames, pendingNames } = getDestroyVoteState(room);
@@ -1731,6 +1758,7 @@ function startServer(port = 3000) {
             if (privateHash && activeRooms.has(privateHash)) {
                 const room = activeRooms.get(privateHash);
                 room.destructionVotes = new Set([socket.id]);
+                room.destructionRequesterSocketId = socket.id;
                 room.destructionRequesterPersistentId = persistentId;
                 room.destructionRequesterName = socket.userName;
                 const { requiredVotes, acceptedNames, pendingNames } = getDestroyVoteState(room);
@@ -1749,7 +1777,7 @@ function startServer(port = 3000) {
             const privateHash = socket.privateHash || (rawId ? hashId(rawId) : null);
             if (privateHash && activeRooms.has(privateHash)) {
                 const room = activeRooms.get(privateHash);
-                if (!room.destructionVotes) room.destructionVotes = new Set();
+                if (!room.destructionVotes?.size) return;
                 if (!room.peers[socket.id] || room.peers[socket.id].isShadowTab) return;
 
                 room.destructionVotes.add(socket.id);
@@ -1774,9 +1802,13 @@ function startServer(port = 3000) {
             const privateHash = socket.privateHash;
             if (privateHash && activeRooms.has(privateHash)) {
                 const room = activeRooms.get(privateHash);
+                if (!room.destructionVotes?.size || !room.peers[socket.id] || room.peers[socket.id].isShadowTab) return;
                 room.destructionVotes = null;
+                const requesterCancelled = room.destructionRequesterSocketId === socket.id;
+                room.destructionRequesterSocketId = null;
+                room.destructionRequesterPersistentId = null;
                 room.destructionRequesterName = null;
-                io.to(privateHash).emit('peer-destroy-reject', socket.userName);
+                io.to(privateHash).emit('peer-destroy-reject', socket.userName, requesterCancelled);
             }
         });
 
@@ -1863,6 +1895,7 @@ function startServer(port = 3000) {
                 room.participants = Math.max(0, room.participants - 1);
             }
             delete room.peers[socket.id];
+            cancelDestructionVote(room, privateHash);
 
             if (options.reason === 'kicked') socket.wasKicked = true;
 
@@ -1918,6 +1951,7 @@ function startServer(port = 3000) {
                 const privateHash = socket.privateHash;
                 const room = activeRooms.get(privateHash);
                 const persistentId = socket.persistentId;
+                cancelDestructionVote(room, privateHash);
 
                 if (persistentId) {
                     room.disconnectTimeouts = room.disconnectTimeouts || new Map();
@@ -1935,6 +1969,7 @@ function startServer(port = 3000) {
                                 room.participants = Math.max(0, room.participants - 1);
                             }
                             delete room.peers[socket.id];
+                            cancelDestructionVote(room, privateHash);
                         }
                         io.to(privateHash).emit('user-left', socket.id);
                         io.to(privateHash).emit('peer-list', getVisiblePeers(room));
@@ -1954,6 +1989,7 @@ function startServer(port = 3000) {
                         room.participants = Math.max(0, room.participants - 1);
                     }
                     if (room.peers) delete room.peers[socket.id];
+                    cancelDestructionVote(room, privateHash);
 
                     const reason = socket.wasKicked ? 'kicked' : null;
                     io.to(privateHash).emit('user-left', socket.id, reason);
@@ -1976,14 +2012,9 @@ function startServer(port = 3000) {
                 if (group && group.has(deviceId)) {
                     const peer = group.get(deviceId);
                     if (peer.id === socket.id) {
-                        if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-                        peer.disconnectTimer = setTimeout(() => {
-                            if (group.has(deviceId) && group.get(deviceId).id === socket.id) {
-                                group.delete(deviceId);
-                                if (group.size === 0) nearbyGroups.delete(networkGroup);
-                                io.to(networkGroup).emit('nearby-peer-left', deviceId);
-                            }
-                        }, NEARBY_GRACE_PERIOD_MS);
+                        group.delete(deviceId);
+                        if (group.size === 0) nearbyGroups.delete(networkGroup);
+                        io.to(networkGroup).emit('nearby-peer-left', deviceId);
                     }
                 }
             }

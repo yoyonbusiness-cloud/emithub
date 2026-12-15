@@ -1,4 +1,4 @@
-const CACHE_NAME = 'emithub-shell-v28';
+const CACHE_NAME = 'emithub-shell-v29';
 const APP_SHELL = [
     '/',
     '/index.html',
@@ -7,7 +7,7 @@ const APP_SHELL = [
     '/styles.css',
     '/styles.css?v=24',
     '/dialog-components.css',
-    '/dialog-components.css?v=1',
+    '/dialog-components.css?v=2',
     '/app.js',
     '/shared.js',
     '/webrtc.js',
@@ -17,8 +17,8 @@ const APP_SHELL = [
     '/shared.js?v=3',
     '/activity-tracker.js?v=5',
     '/hosted-drop.js?v=5',
-    '/app.js?v=13',
-    '/webrtc.js?v=7',
+    '/app.js?v=14',
+    '/webrtc.js?v=8',
     '/vendor/qrcode.min.js',
     '/vendor/jszip.min.js',
     '/vendor/socket.io.min.js',

@@ -332,6 +332,30 @@
     z-index: 10004;
 }
 
+.ui-modal--nearby .incoming-request-title,
+.ui-modal--nearby-hosted .incoming-request-title {
+    margin-bottom: 0.75rem;
+}
+
+.ui-modal--nearby .incoming-request-copy,
+.ui-modal--nearby-hosted .incoming-request-copy {
+    margin: 0 0 1rem;
+    line-height: 1.55;
+}
+
+.ui-modal--nearby .incoming-request-file-list {
+    margin: 0 0 1.5rem;
+    line-height: 1.5;
+}
+
+.ui-modal--nearby-hosted .incoming-request-file {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0 0 1.5rem;
+    padding: 1rem;
+}
+
 .ui-modal--direct-stream {
     z-index: 10007;
 }

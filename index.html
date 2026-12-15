@@ -30,7 +30,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
     <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="stylesheet" href="styles.css?v=24">
-    <link rel="stylesheet" href="dialog-components.css?v=1">
+    <link rel="stylesheet" href="dialog-components.css?v=2">
 
     <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
 
@@ -1097,22 +1097,21 @@
     <script src="shared.js?v=3"></script>
     <script src="activity-tracker.js?v=5" defer></script>
     <script src="hosted-drop.js?v=5" defer></script>
-    <script src="app.js?v=13" defer></script>
-    <script src="webrtc.js?v=7" defer></script>
+    <script src="app.js?v=14" defer></script>
+    <script src="webrtc.js?v=8" defer></script>
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
         }
     </script>
 
-    <div id="destruction-request-modal" class="drop-modal-overlay ui-modal--destruction" style="display:none;">
+    <div id="destruction-request-modal" class="drop-modal-overlay ui-modal--destruction" role="dialog" aria-modal="true" style="display:none;" aria-label="destruction request dialog">
         <div class="drop-modal destruction-dialog">
+            <button class="top-close-btn" id="destruction-modal-close" title="Close" aria-label="Close destruction request"><i class="fa-solid fa-xmark"></i></button>
             <h2 class="drop-modal-title destruction-dialog-title">Workspace
                 Termination</h2>
             <div class="drop-modal-desc destruction-dialog-desc">
-                <span id="destruction-requester-name" class="destruction-requester-name">A
-                    participant</span> wants to destroy this room. Accepted: <strong id="destruction-request-countdown"
-                    class="destruction-countdown">0/0</strong>.
+                <span id="destruction-requester-name" class="destruction-requester-name">A participant</span><span id="destruction-requester-action"> wants to destroy this room.</span> Accepted: <strong id="destruction-request-countdown" class="destruction-countdown">0/0</strong>.
             </div>
             <div id="destruction-vote-lists" class="destruction-vote-lists">
                 <div class="destruction-vote-card">

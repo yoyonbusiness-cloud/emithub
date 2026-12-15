@@ -1567,6 +1567,48 @@ if (ui.buttons.destroyConfirm) {
     ui.buttons.destroyConfirm.onclick = sendDestroyRequest;
 }
 
+function configureDestructionRequestActions(eventSocket, isRequester) {
+    const modal = document.getElementById('destruction-request-modal');
+    const rejectBtn = document.getElementById('destruction-reject-btn');
+    const acceptBtn = document.getElementById('destruction-accept-btn');
+    const closeBtn = document.getElementById('destruction-modal-close');
+    const requesterName = document.getElementById('destruction-requester-name');
+    const requesterAction = document.getElementById('destruction-requester-action');
+
+    if (requesterName && isRequester) requesterName.textContent = 'Your request';
+    if (requesterAction) requesterAction.textContent = isRequester
+        ? ' is waiting for votes.'
+        : ' wants to destroy this room.';
+
+    const rejectRequest = () => {
+        eventSocket.emit('peer-destroy-reject');
+        if (modal) modal.style.display = 'none';
+        if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
+        window.destructionRequestInterval = null;
+    };
+
+    if (rejectBtn) {
+        rejectBtn.textContent = isRequester ? 'CANCEL REQUEST' : 'REJECT';
+        rejectBtn.setAttribute('aria-label', isRequester ? 'Cancel destruction request' : 'Reject destruction request');
+        rejectBtn.onclick = rejectRequest;
+    }
+    if (closeBtn) {
+        closeBtn.setAttribute('aria-label', isRequester
+            ? 'Cancel destruction request and close dialog'
+            : 'Reject destruction request and close dialog');
+        closeBtn.onclick = rejectRequest;
+    }
+    if (acceptBtn) {
+        acceptBtn.hidden = isRequester;
+        acceptBtn.onclick = () => {
+            if (modal) modal.style.display = 'none';
+            if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
+            window.destructionRequestInterval = null;
+            eventSocket.emit('peer-destroy-accept');
+        };
+    }
+}
+
 if (ui.buttons.destroyCancel) {
     ui.buttons.destroyCancel.onclick = () => {
         ui.panels.destroyModal.style.display = 'none';
@@ -1578,24 +1620,9 @@ if (ui.buttons.destroyCancel) {
 if (ui.buttons.destroy) {
     ui.buttons.destroy.onclick = (e) => {
         if (e) e.preventDefault();
-        const textEl = document.getElementById('destroy-request-text');
-        const confirmBtn = document.getElementById('destroy-confirm-btn');
-        if (textEl) {
-            textEl.textContent = "This will initiate a 15-second destruction countdown for ALL peers. Any peer can reject this request.";
-            textEl.style.color = "var(--text-muted)";
-        }
-        if (confirmBtn) {
-            confirmBtn.textContent = "Request Destruction";
-            confirmBtn.onclick = sendDestroyRequest;
-        }
-        if (ui.panels.destroyModal) ui.panels.destroyModal.style.display = 'flex';
+        sendDestroyRequest();
     };
 }
-
-socket.on('peer-destroy-reject', () => {
-    if (typeof playProceduralSound === 'function') playProceduralSound('pop');
-    showToast('Vault Intact', 'Your peer declined the request to destroy the workspace.', 'error');
-});
 
 let p2pTimerInterval = null;
 
@@ -2262,25 +2289,12 @@ socket.on('destruction-requested', (requesterName, reqPersistentId) => {
     const countdownText = document.getElementById('destruction-request-countdown');
     if (!modal) return;
 
+    window.isDestructionRequester = false;
     if (nameSpan) nameSpan.textContent = requesterName;
     if (countdownText) countdownText.textContent = 'Waiting for votes';
     modal.style.display = 'flex';
     renderDestructionVoteLists([], []);
-
-    const rejectBtn = document.getElementById('destruction-reject-btn');
-    const acceptBtn = document.getElementById('destruction-accept-btn');
-
-    if (rejectBtn) rejectBtn.onclick = () => {
-        socket.emit('peer-destroy-reject');
-        modal.style.display = 'none';
-        if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
-    };
-    if (acceptBtn) acceptBtn.onclick = () => {
-        modal.style.display = 'none';
-        if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
-        window.destructionRequestInterval = null;
-        socket.emit('peer-destroy-accept');
-    };
+    configureDestructionRequestActions(socket, false);
 });
 
 socket.on('duplicate-tab-joined', ({ primarySocketId } = {}) => {
@@ -2328,20 +2342,34 @@ socket.on('destruction-vote-update', ({ accepted = 0, required = 0, requesterNam
     const modal = document.getElementById('destruction-request-modal');
     const countdownText = document.getElementById('destruction-request-countdown');
     const nameSpan = document.getElementById('destruction-requester-name');
-    if (nameSpan) nameSpan.textContent = requesterName;
+    if (nameSpan) nameSpan.textContent = window.isDestructionRequester ? 'Your request' : requesterName;
     if (countdownText) countdownText.textContent = `${accepted}/${required}`;
     renderDestructionVoteLists(acceptedNames, pendingNames);
+    configureDestructionRequestActions(socket, !!window.isDestructionRequester);
     if (modal && modal.style.display !== 'flex') {
         modal.style.display = 'flex';
     }
 });
 
-socket.on('peer-destroy-reject', (peerName) => {
+socket.on('peer-destroy-reject', (peerName, requesterCancelled = false) => {
     window.isDestructionRequester = false;
     const modal = document.getElementById('destruction-request-modal');
     if (modal) modal.style.display = 'none';
+    if (requesterCancelled) {
+        showToast('Request Cancelled', `${peerName || 'The requester'} cancelled the workspace destruction request.`, 'info');
+        return;
+    }
     const name = peerName || 'A participant';
     showToast('Destruction Rejected', `${name} rejected the workspace destruction.`, 'warning');
+});
+
+socket.on('destruction-vote-cancelled', () => {
+    window.isDestructionRequester = false;
+    if (window.destructionRequestInterval) clearInterval(window.destructionRequestInterval);
+    window.destructionRequestInterval = null;
+    const modal = document.getElementById('destruction-request-modal');
+    if (modal) modal.style.display = 'none';
+    showToast('Vote Cancelled', 'Workspace membership changed. Start a new destruction request to continue.', 'warning');
 });
 
 socket.on('room-metadata', (data) => {
@@ -5576,18 +5604,10 @@ window.registerSocketListeners = function (socket, tabId) {
             const modal = document.getElementById('destruction-request-modal');
             const nameSpan = document.getElementById('destruction-requester-name');
             if (modal) {
+                window.isDestructionRequester = false;
                 if (nameSpan) nameSpan.textContent = requesterName;
                 modal.style.display = 'flex';
-                const rejectBtn = document.getElementById('destruction-reject-btn');
-                const acceptBtn = document.getElementById('destruction-accept-btn');
-                if (rejectBtn) rejectBtn.onclick = () => {
-                    socket.emit('peer-destroy-reject');
-                    modal.style.display = 'none';
-                };
-                if (acceptBtn) acceptBtn.onclick = () => {
-                    modal.style.display = 'none';
-                    socket.emit('peer-destroy-accept');
-                };
+                configureDestructionRequestActions(socket, false);
             }
         } else if (typeof showToast === 'function') {
             showToast('Destruction Request', `${requesterName} requested to destroy this workspace. Open it to respond.`, 'warning');

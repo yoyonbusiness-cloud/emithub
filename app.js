@@ -244,9 +244,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     initNearbyDiscoveryClient();
     announceNearbyPresence();
-    setInterval(() => {
-        announceNearbyPresence();
-    }, 5000);
 
     const directDiskInput = document.getElementById('settings-direct-disk');
     if (directDiskInput) {
@@ -405,45 +402,64 @@ function renderNearbyList(peers) {
     _cachedNearbyPeers = peers || [];
 
     if (!_cachedNearbyPeers.length) {
-        listEl.innerHTML = '<p style="color:var(--text-muted); font-size:0.85rem; text-align:center; padding:1rem 0;">No other devices detected on this network yet.<br><span style="font-size:0.75rem; color:var(--text-muted);">Open Emit on another device on the same Wi-Fi.</span></p>';
+        listEl.innerHTML = '<p class="nearby-empty">No other devices detected on this network yet.<br><span class="nearby-empty-sub">Open Emit on another device on the same Wi-Fi.</span></p>';
         return;
     }
 
-    listEl.innerHTML = _cachedNearbyPeers.map(p => {
+    listEl.replaceChildren();
+    for (const p of _cachedNearbyPeers) {
         const icon = p.deviceType === 'mobile' ? 'fa-mobile-screen' : 'fa-laptop';
         const targetId = p.deviceId || p.id || '';
-        return `
-        <div style="background:rgba(255,255,255,0.025); border:1px solid rgba(255,255,255,0.06); border-radius:12px; padding:0.75rem 0.85rem; display:flex; flex-direction:column; gap:0.65rem; transition:background 0.15s, border-color 0.15s;"
-             onmouseenter="this.style.background='rgba(255,255,255,0.04)'; this.style.borderColor='rgba(255,255,255,0.12)'"
-             onmouseleave="this.style.background='rgba(255,255,255,0.025)'; this.style.borderColor='rgba(255,255,255,0.06)'">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem;">
-                <div style="display:flex; align-items:center; gap:0.75rem; min-width:0;">
-                    <div style="width:34px; height:34px; border-radius:50%; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); display:flex; align-items:center; justify-content:center; color:var(--text-secondary); flex-shrink:0;">
-                        <i class="fa-solid ${icon}" style="font-size:0.85rem;"></i>
-                    </div>
-                    <div style="min-width:0;">
-                        <div style="font-weight:700; font-size:0.88rem; color:var(--text-pure); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name || 'Device')}</div>
-                        <div style="font-size:0.72rem; color:var(--text-muted);">Nearby • Direct link starts after acceptance</div>
-                    </div>
-                </div>
-            </div>
-            <div style="display:flex; gap:0.5rem;">
-                <button class="btn-pill btn-ghost btn-sm nearby-mode-btn" data-target-id="${escapeHtml(targetId)}" data-mode="hosted" style="flex:1; font-size:0.72rem; padding:0.4rem 0.5rem; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color:var(--text-primary); font-weight:600; display:flex; align-items:center; justify-content:center; gap:0.4rem; cursor:pointer; border-radius:8px; transition:all 0.15s;"
-                        onmouseenter="this.style.background='rgba(255,255,255,0.08)'; this.style.borderColor='rgba(255,255,255,0.2)';"
-                        onmouseleave="this.style.background='rgba(255,255,255,0.03)'; this.style.borderColor='rgba(255,255,255,0.08)';">
-                    <i class="fa-solid fa-cloud-arrow-down" style="font-size:0.72rem; color:var(--text-muted);"></i>
-                    <span>Hosted Link</span>
-                </button>
-                <button class="btn-pill btn-ghost btn-sm nearby-mode-btn" data-target-id="${escapeHtml(targetId)}" data-mode="p2p" style="flex:1; font-size:0.72rem; padding:0.4rem 0.5rem; border:1px solid rgba(255,255,255,0.08); background:rgba(255,255,255,0.03); color:var(--text-primary); font-weight:600; display:flex; align-items:center; justify-content:center; gap:0.4rem; cursor:pointer; border-radius:8px; transition:all 0.15s;"
-                        onmouseenter="this.style.background='rgba(255,255,255,0.08)'; this.style.borderColor='rgba(255,255,255,0.2)';"
-                        onmouseleave="this.style.background='rgba(255,255,255,0.03)'; this.style.borderColor='rgba(255,255,255,0.08)';">
-                    <i class="fa-solid fa-arrows-split-up-and-left" style="font-size:0.72rem; color:var(--text-muted);"></i>
-                    <span>P2P Room</span>
-                </button>
-            </div>
-        </div>
-        `;
-    }).join('');
+
+        const card = document.createElement('div');
+        card.className = 'nearby-peer-card';
+
+        const head = document.createElement('div');
+        head.className = 'nearby-peer-head';
+
+        const identity = document.createElement('div');
+        identity.className = 'nearby-peer-id';
+
+        const avatar = document.createElement('div');
+        avatar.className = 'nearby-peer-avatar';
+        const avatarIcon = document.createElement('i');
+        avatarIcon.className = `fa-solid ${icon}`;
+        avatar.appendChild(avatarIcon);
+
+        const meta = document.createElement('div');
+        meta.className = 'nearby-peer-meta';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'nearby-peer-name';
+        nameEl.textContent = p.name || 'Device';
+        const subEl = document.createElement('div');
+        subEl.className = 'nearby-peer-sub';
+        subEl.textContent = 'Nearby • Direct link starts after acceptance';
+        meta.append(nameEl, subEl);
+        identity.append(avatar, meta);
+        head.appendChild(identity);
+
+        const actions = document.createElement('div');
+        actions.className = 'nearby-peer-actions';
+        for (const [mode, iconClass, label] of [
+            ['hosted', 'fa-cloud-arrow-down', 'Hosted Link'],
+            ['p2p', 'fa-arrows-split-up-and-left', 'P2P Room']
+        ]) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn-pill btn-ghost btn-sm nearby-mode-btn';
+            btn.dataset.targetId = targetId;
+            btn.dataset.mode = mode;
+            const btnIcon = document.createElement('i');
+            btnIcon.className = `fa-solid ${iconClass}`;
+            const btnLabel = document.createElement('span');
+            btnLabel.textContent = label;
+            btn.append(btnIcon, btnLabel);
+            actions.appendChild(btn);
+        }
+
+        card.append(head, actions);
+        listEl.appendChild(card);
+    }
 
     listEl.querySelectorAll('.nearby-mode-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -481,12 +497,16 @@ function startNearbyTransferWithMode(peerId, mode) {
 function initNearbyDiscoveryClient() {
     if (typeof socket === 'undefined' || window._nearbyDiscoveryClientInitialized) return;
     window._nearbyDiscoveryClientInitialized = true;
+    const ownDeviceId = getOrCreateNearbyDeviceId();
 
     socket.on('nearby-peers-list', (peers) => {
-        renderNearbyList(peers);
+        renderNearbyList(Array.isArray(peers)
+            ? peers.filter(peer => peer?.deviceId !== ownDeviceId)
+            : []);
     });
 
     socket.on('nearby-peer-joined', (peer) => {
+        if (!peer || peer.deviceId === ownDeviceId) return;
         const existingIdx = _cachedNearbyPeers.findIndex(p => (p.deviceId && peer.deviceId && p.deviceId === peer.deviceId) || p.id === peer.id);
         if (existingIdx >= 0) {
             _cachedNearbyPeers[existingIdx] = peer;

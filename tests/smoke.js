@@ -378,9 +378,39 @@ async function run() {
     log(!(await roomDestroyedOnFirstVote), 'room remains active until every participant votes');
 
     const roomDestroyedOnConsensus = socketEvent(owner, 'peer-destroyed-room');
-    ownerReconnect.emit('peer-destroy-accept');
+    const voteCancelledResult = socketEvent(owner, 'destruction-vote-cancelled');
+    ownerReconnect.disconnect();
+    const [voteCancelled] = await voteCancelledResult;
+    log(voteCancelled.reason === 'membership-changed', 'disconnecting during unanimous destruction cancels stale votes');
+
+    const attackerLeaveResult = socketEvent(owner, 'peer-list');
+    attacker.emit('leave-room', signalingId, { strategy: 'immediate' });
+    await attackerLeaveResult;
+    const staleAcceptResult = new Promise(resolve => {
+      const onDestroyed = () => resolve(true);
+      owner.once('peer-destroyed-room', onDestroyed);
+      setTimeout(() => {
+        owner.off('peer-destroyed-room', onDestroyed);
+        resolve(false);
+      }, 250);
+    });
+    owner.emit('peer-destroy-accept');
+    log(!(await staleAcceptResult), 'a late acceptance cannot restart a cancelled vote');
+
+    const attackerRejoinForVote = socketEvent(attacker, 'peer-list');
+    attacker.emit('join-room', signalingId, false, { name: 'Peer' });
+    await attackerRejoinForVote;
+    const retryDestructionRequest = socketEvent(owner, 'destruction-requested');
+    const initialRetryVoteUpdate = socketEvent(owner, 'destruction-vote-update');
+    attacker.emit('peer-destroy-request', signalingId);
+    await Promise.all([retryDestructionRequest, initialRetryVoteUpdate]);
+    const retryVoteUpdate = socketEvent(owner, 'destruction-vote-update');
+    owner.emit('peer-destroy-accept');
+    const [retryVoteState] = await retryVoteUpdate;
+    log(retryVoteState.accepted === 2 && retryVoteState.required === 2,
+      'fresh destruction vote includes only current room members');
     await roomDestroyedOnConsensus;
-    log(true, 'unanimous destruction votes destroy the room');
+    log(true, 'a fresh unanimous vote destroys the room after membership changes');
 
     console.log(`\nSmoke result: ${passes} passed, ${failures} failed`);
     process.exitCode = failures ? 1 : 0;
