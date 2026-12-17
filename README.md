@@ -1,36 +1,18 @@
 # EmitHub
 
-### Private file sharing that gets out of your way.
+EmitHub is a browser file-sharing app. Use a room for peer-to-peer transfers, Nearby for devices on the same network, or a hosted link when the recipient is not online.
 
-Send files directly to people you trust—through a secure room, across your local network, or with a link that expires when you choose. EmitHub keeps the experience fast and familiar while keeping your files encrypted in the browser.
+<p><a href="#run-locally">Run it locally</a> · <a href="#sharing-options">Sharing options</a> · <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Issues</a></p>
 
-<p>
-  <a href="#quick-start">Try it locally</a> ·
-  <a href="#sharing-options">See how it works</a> ·
-  <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Report an issue</a>
-</p>
+<img src="./assets/emithub-hero.png" alt="EmitHub room with QR code and file transfer panel" width="100%">
 
-<img src="./assets/emithub-hero.png" alt="EmitHub file-sharing dashboard" width="100%">
+## Features
 
-## Why people use EmitHub
-
-- **Send directly.** Move files through encrypted WebRTC rooms or discover nearby devices on the same network.
-- **Share on your terms.** Create hosted links with expiry and burn-after-download controls.
-- **Stay in control.** Files are encrypted in the browser, with no account required for the core workflow.
-- **Works where you are.** Run it locally, use it on your LAN, or build the Windows desktop and Android clients.
-
-## Quick start
-
-```sh
-git clone https://github.com/yoyonbusiness-cloud/emithub.git
-cd emithub
-npm install
-npm start
-```
-
-Open <http://localhost:3000>, choose **Create room**, and share the code. For a quick one-off transfer, choose **Hosted Link** instead.
-
-The server handles room signalling and hosted links. Room transfers use WebRTC and are encrypted in the browser. Hosted-link uploads are also encrypted before they are stored on the server. The server still handles connection and file metadata.
+- Encrypted WebRTC room transfers in the browser.
+- Nearby device discovery on a shared LAN.
+- Hosted links with expiry and burn-after-download options.
+- Folder transfers, pause/resume, and direct-to-disk saving where supported.
+- Windows desktop and Android clients are included in the repository.
 
 ## Run locally
 
@@ -42,6 +24,8 @@ cd emithub
 npm install
 npm start
 ```
+
+Open <http://localhost:3000>, choose **Create room**, and share the code. Use **Hosted Link** for a recipient who is not online.
 
 `npm start` prepares the bundled browser libraries from the installed dependencies before launching the server. You can run `npm run build` explicitly to refresh those offline assets.
 
