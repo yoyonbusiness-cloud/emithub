@@ -827,7 +827,7 @@
         font-size: clamp(2.5rem, 8vw, 4.5rem);
         font-weight: 800;
         line-height: 1.05;
-        letter-spacing: -0.04em;
+        letter-spacing: -0.035em;
         color: var(--text-pure);
         margin-bottom: 1.5rem;
     }
@@ -8026,6 +8026,10 @@
         .form-input {
             transition: none;
         }
+    }
+
+    #screen-room .hero-title {
+        letter-spacing: -0.035em;
     }
 
     .activity-tracker-container {

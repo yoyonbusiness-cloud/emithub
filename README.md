@@ -2,6 +2,8 @@
 
 Emit is a browser-based file-sharing app. Share files through a room, find another device on the same network, or create a download link for later.
 
+![EmitHub preview](./assets/emithub-preview.png)
+
 The server handles room signalling and hosted links. Room transfers use WebRTC and are encrypted in the browser. Hosted-link uploads are also encrypted before they are stored on the server. The server still handles connection and file metadata.
 
 ## Run locally
