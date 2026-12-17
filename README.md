@@ -1,8 +1,34 @@
-# Emit
+# EmitHub
 
-Emit is a browser-based file-sharing app. Share files through a room, find another device on the same network, or create a download link for later.
+### Private file sharing that gets out of your way.
 
-![EmitHub preview](./assets/emithub-preview.png)
+Send files directly to people you trust—through a secure room, across your local network, or with a link that expires when you choose. EmitHub keeps the experience fast and familiar while keeping your files encrypted in the browser.
+
+<p>
+  <a href="#quick-start">Try it locally</a> ·
+  <a href="#sharing-options">See how it works</a> ·
+  <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Report an issue</a>
+</p>
+
+<img src="./assets/emithub-hero.png" alt="EmitHub file-sharing dashboard" width="100%">
+
+## Why people use EmitHub
+
+- **Send directly.** Move files through encrypted WebRTC rooms or discover nearby devices on the same network.
+- **Share on your terms.** Create hosted links with expiry and burn-after-download controls.
+- **Stay in control.** Files are encrypted in the browser, with no account required for the core workflow.
+- **Works where you are.** Run it locally, use it on your LAN, or build the Windows desktop and Android clients.
+
+## Quick start
+
+```sh
+git clone https://github.com/yoyonbusiness-cloud/emithub.git
+cd emithub
+npm install
+npm start
+```
+
+Open <http://localhost:3000>, choose **Create room**, and share the code. For a quick one-off transfer, choose **Hosted Link** instead.
 
 The server handles room signalling and hosted links. Room transfers use WebRTC and are encrypted in the browser. Hosted-link uploads are also encrypted before they are stored on the server. The server still handles connection and file metadata.
 
