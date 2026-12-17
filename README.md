@@ -1,18 +1,23 @@
 # EmitHub
 
-EmitHub is a browser file-sharing app. Use a room for peer-to-peer transfers, Nearby for devices on the same network, or a hosted link when the recipient is not online.
+Free, open-source file sharing in your browser. Send files peer-to-peer with WebRTC, discover nearby devices on your LAN, or create encrypted hosted links for recipients who are offline.
 
-<p><a href="#run-locally">Run it locally</a> · <a href="#sharing-options">Sharing options</a> · <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Issues</a></p>
+<p align="center"><a href="https://emithub.com"><strong>Try EmitHub →</strong></a> · <a href="#run-locally">Self-host it</a> · <a href="#sharing-options">Sharing options</a> · <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Report an issue</a></p>
+
+<p align="center">
+  <a href="https://github.com/yoyonbusiness-cloud/emithub/actions/workflows/ci.yml"><img src="https://github.com/yoyonbusiness-cloud/emithub/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/yoyonbusiness-cloud/emithub/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yoyonbusiness-cloud/emithub" alt="AGPL-3.0-only license"></a>
+</p>
 
 <img src="./assets/emithub-hero.png" alt="EmitHub room with QR code and file transfer panel" width="100%">
 
-## Features
+## Share files your way
 
-- Encrypted WebRTC room transfers in the browser.
-- Nearby device discovery on a shared LAN.
-- Hosted links with expiry and burn-after-download options.
-- Folder transfers, pause/resume, and direct-to-disk saving where supported.
-- Windows desktop and Android clients are included in the repository.
+- **Peer-to-peer rooms:** transfer files between browsers over WebRTC, with pause and resume.
+- **Nearby sharing:** discover and accept transfers from devices on the same local network.
+- **Hosted links:** share encrypted uploads with expiry and burn-after-download options.
+- **Folders and large files:** send folders, resume supported downloads, and save directly to disk where the browser allows.
+- **More ways to use it:** Windows desktop and Android clients are included in the repository.
 
 ## Run locally
 
