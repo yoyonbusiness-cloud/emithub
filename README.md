@@ -2,7 +2,7 @@
 
 Free, open-source file sharing in your browser. Send files peer-to-peer with WebRTC, discover nearby devices on your LAN, or create encrypted hosted links for recipients who are offline.
 
-<p align="center"><a href="https://emithub.com"><strong>Try EmitHub →</strong></a> · <a href="#run-locally">Self-host it</a> · <a href="#sharing-options">Sharing options</a> · <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Report an issue</a></p>
+ <a href="#run-locally">Self-host it</a> · <a href="#sharing-options">Sharing options</a> · <a href="https://github.com/yoyonbusiness-cloud/emithub/issues">Report an issue</a></p>
 
 <p align="center">
   <a href="https://github.com/yoyonbusiness-cloud/emithub/actions/workflows/ci.yml"><img src="https://github.com/yoyonbusiness-cloud/emithub/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
