@@ -17,7 +17,6 @@ Free, open-source file sharing in your browser. Send files peer-to-peer with Web
 - **Nearby sharing:** discover and accept transfers from devices on the same local network.
 - **Hosted links:** share encrypted uploads with expiry and burn-after-download options.
 - **Folders and large files:** send folders, resume supported downloads, and save directly to disk where the browser allows.
-- **More ways to use it:** Windows desktop and Android clients are included in the repository.
 
 ## Run locally
 
